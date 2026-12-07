@@ -23,7 +23,7 @@ export function questionStatus(feedback, isAnswered) {
     ratio = awarded / feedback.points_possible;
   } else {
     const score = feedback.correctness_score ?? feedback.score;
-    if (score != null) ratio = score > 1 ? score / 100 : score;
+    if (score != null) ratio = score / 100;
     else if (feedback.is_correct != null) ratio = feedback.is_correct ? 1 : 0;
   }
 

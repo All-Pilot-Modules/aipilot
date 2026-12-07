@@ -1045,18 +1045,8 @@ def _generate_feedback_for_job(db, job: FeedbackJob):
             else:
                 logger.info(f"[worker] Job {job.id} completed with real AI feedback")
 
-        # Stamp the fingerprint of the answer content this result was generated for.
-        # submit-test compares this against the answer's current hash to decide
-        # whether the result can be reused or the answer changed since grading.
-        # Recomputed from the content actually graded above (not job.content_hash,
-        # which was captured at enqueue time and can be stale if the student edited
-        # the answer again while this job was queued/processing) so a race between
-        # two jobs for the same answer can never stamp the wrong hash.
-        from app.utils.answer_hash import compute_answer_hash
-        fb_row = db.query(AIFeedback).filter(AIFeedback.answer_id == job.answer_id).first()
-        if fb_row:
-            fb_row.content_hash = compute_answer_hash(answer.answer)
-            db.commit()
+        # The service persists the immutable input fingerprint with the result.
+        # Never stamp a reloaded answer's hash onto older/cached feedback here.
 
         # Lock feedback from students according to the module's grading mode:
         #   - "manual": AI still grades, but nothing reaches the student until a

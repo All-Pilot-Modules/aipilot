@@ -30,3 +30,9 @@ test('question status covers unanswered, pending and failed feedback', () => {
   assert.equal(questionStatus({ generation_status: 'generating' }, true), 'pending');
   assert.equal(questionStatus({ generation_status: 'failed' }, true), 'unavailable');
 });
+
+test('one percent and fractional percentages never mean full credit', () => {
+  for (const score of [0.5, 1, 8]) {
+    assert.equal(questionStatus(done({ score, is_correct: false }), true), 'partial');
+  }
+});

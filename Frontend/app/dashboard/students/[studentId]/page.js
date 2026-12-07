@@ -246,7 +246,7 @@ function StudentDetailPageContent() {
         // For short/essay questions: use AI score with 60% threshold
         const feedback = feedbackByAnswerId[mostRecentAnswer.id];
         if (feedback?.score !== null && feedback?.score !== undefined) {
-          const scorePercent = feedback.score > 1 ? feedback.score : feedback.score * 100;
+          const scorePercent = feedback.score;
           return scorePercent >= 60; // 60% or higher counts as "correct"
         }
 
@@ -269,7 +269,7 @@ function StudentDetailPageContent() {
         }
         const fb = feedbackByAnswerId[answer.id];
         if (fb?.score !== null && fb?.score !== undefined) {
-          const sp = fb.score > 1 ? fb.score : fb.score * 100;
+          const sp = fb.score;
           return sp >= 60;
         }
         if (typeof answer.answer === 'object' && typeof answer.correct_answer === 'object') {
@@ -572,7 +572,7 @@ function StudentDetailPageContent() {
 
     // Essay/short answer with score
     if (feedback?.score !== null && feedback?.score !== undefined) {
-      const scorePercent = Math.round(feedback.score > 1 ? feedback.score : feedback.score * 100);
+      const scorePercent = Math.round(feedback.score);
       const pointsEarned = teacherGrade?.points_awarded ?? (feedback.points_earned != null ? feedback.points_earned : null);
       const pointsPossible = feedback.points_possible || null;
       const pointsDisplay = pointsEarned != null && pointsPossible != null ? `${pointsEarned}/${pointsPossible}` : `${scorePercent}%`;
@@ -601,7 +601,7 @@ function StudentDetailPageContent() {
     }
     if (feedback.improvement_hint) text += `Suggestion: ${feedback.improvement_hint}. `;
     if (feedback.score !== null && feedback.score !== undefined) {
-      text += `Score: ${Math.round(feedback.score > 1 ? feedback.score : feedback.score * 100)}%`;
+      text += `Score: ${Math.round(feedback.score)}%`;
     }
     return text || 'No feedback details';
   };
@@ -651,7 +651,7 @@ function StudentDetailPageContent() {
       } else if (isMCQ) {
         resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
       } else if (feedback?.score !== null && feedback?.score !== undefined) {
-        resultDisplay = `${Math.round(feedback.score > 1 ? feedback.score : feedback.score * 100)}%`;
+        resultDisplay = `${Math.round(feedback.score)}%`;
       } else {
         resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
       }
@@ -664,7 +664,7 @@ function StudentDetailPageContent() {
         escapeCSV(questionData.correct_answer || 'Not specified'),
         escapeCSV(questionData.student_answer || 'Not Answered'),
         resultDisplay,
-        feedback?.score ? `${Math.round(feedback.score > 1 ? feedback.score : feedback.score * 100)}%` : 'N/A',
+        feedback?.score ? `${Math.round(feedback.score)}%` : 'N/A',
         escapeCSV(feedback?.explanation || ''),
         escapeCSV(feedback?.strengths?.join('; ') || ''),
         escapeCSV(feedback?.weaknesses?.join('; ') || ''),
@@ -735,7 +735,7 @@ function StudentDetailPageContent() {
         } else if (isMCQ) {
           resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
         } else if (feedback?.score !== null && feedback?.score !== undefined) {
-          resultDisplay = `${Math.round(feedback.score > 1 ? feedback.score : feedback.score * 100)}%`;
+          resultDisplay = `${Math.round(feedback.score)}%`;
         } else {
           resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
         }

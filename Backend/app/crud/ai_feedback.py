@@ -251,7 +251,8 @@ def complete_feedback_generation(
     points_possible: Optional[float],
     criterion_scores: Optional[dict],
     confidence_level: Optional[str],
-    ai_model: Optional[str]
+    ai_model: Optional[str],
+    content_hash: Optional[str] = None,
 ) -> Optional[AIFeedback]:
     """
     Mark feedback as completed and save the generated data.
@@ -277,6 +278,7 @@ def complete_feedback_generation(
         return None
 
     # Update with generated data
+    feedback.content_hash = content_hash
     feedback.generation_status = 'completed'
     feedback.generation_progress = 100
     feedback.feedback_data = feedback_data

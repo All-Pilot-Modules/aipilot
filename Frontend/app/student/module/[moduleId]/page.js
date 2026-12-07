@@ -2492,12 +2492,12 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                   totalPointsPossible += f.points_possible || 0;
                                 } else if (f.correctness_score !== null && f.correctness_score !== undefined) {
                                   const pointsPossible = f.points_possible || 1;
-                                  const score = f.correctness_score > 1 ? f.correctness_score / 100 : f.correctness_score;
+                                  const score = f.correctness_score / 100;
                                   totalPointsEarned += score * pointsPossible;
                                   totalPointsPossible += pointsPossible;
                                 } else if (f.score !== null && f.score !== undefined) {
                                   const pointsPossible = f.points_possible || 1;
-                                  const score = f.score > 1 ? f.score / 100 : f.score;
+                                  const score = f.score / 100;
                                   totalPointsEarned += score * pointsPossible;
                                   totalPointsPossible += pointsPossible;
                                 }
@@ -2515,8 +2515,8 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                 let e = 0, t = 0;
                                 Object.values(feedbackData).forEach(f => {
                                   if (f.teacher_grade) { e += f.teacher_grade.points_awarded || 0; t += f.points_possible || 0; }
-                                  else if (f.correctness_score != null) { const p = f.points_possible || 1; const s = f.correctness_score > 1 ? f.correctness_score / 100 : f.correctness_score; e += s * p; t += p; }
-                                  else if (f.score != null) { const p = f.points_possible || 1; const s = f.score > 1 ? f.score / 100 : f.score; e += s * p; t += p; }
+                                  else if (f.correctness_score != null) { const p = f.points_possible || 1; const s = f.correctness_score / 100; e += s * p; t += p; }
+                                  else if (f.score != null) { const p = f.points_possible || 1; const s = f.score / 100; e += s * p; t += p; }
                                 });
                                 return t > 0 ? Math.round((e / t) * 100) : 0;
                               })()}%`

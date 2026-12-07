@@ -222,11 +222,21 @@ class AIFeedbackService:
             Dict with feedback data
         """
         try:
+            # Freeze the exact input before commits expire/reload ORM attributes.
+            from copy import deepcopy
+            from types import SimpleNamespace
+            from app.utils.answer_hash import compute_answer_hash
+            student_answer = SimpleNamespace(**{
+                col.key: deepcopy(getattr(student_answer, col.key))
+                for col in StudentAnswer.__table__.columns
+            })
+            graded_content_hash = compute_answer_hash(student_answer.answer)
+
             # ========== STEP 1: Check if feedback already exists ==========
             existing_feedback = get_feedback_by_answer(db, student_answer.id)
 
-            if existing_feedback:
-                # Check status of existing feedback
+            if existing_feedback and existing_feedback.content_hash == graded_content_hash:
+                # Only the exact graded input may reuse completed feedback.
                 if existing_feedback.generation_status == 'completed':
                     if existing_feedback.feedback_data:
                         # Check if this is fallback that should be upgraded
@@ -454,6 +464,7 @@ class AIFeedbackService:
             # Prepare feedback data for storage
             is_fallback = feedback.get("fallback", False)
             feedback_data = {
+                "grading_version": "2026-12-07-input-integrity-v1",
                 "explanation": feedback.get("explanation", ""),
                 "improvement_hint": feedback.get("improvement_hint"),
                 "concept_explanation": feedback.get("concept_explanation"),
@@ -491,7 +502,8 @@ class AIFeedbackService:
                     points_possible=feedback.get("points_possible"),
                     criterion_scores=feedback.get("criterion_scores"),
                     confidence_level=feedback.get("confidence_level"),
-                    ai_model=ai_model
+                    ai_model=ai_model,
+                    content_hash=graded_content_hash,
                 )
                 logger.info(f"✅ Feedback completed successfully with ID: {db_feedback.id}")
 
@@ -511,7 +523,8 @@ class AIFeedbackService:
                         points_possible=feedback.get("points_possible"),
                         criterion_scores=feedback.get("criterion_scores"),
                         confidence_level=feedback.get("confidence_level"),
-                        ai_model=ai_model
+                        ai_model=ai_model,
+                        content_hash=graded_content_hash,
                     )
                     logger.info(f"✅ Feedback saved on retry after rollback")
                 except Exception:
@@ -901,17 +914,18 @@ class AIFeedbackService:
 
             # ⭐ NEW: Extract criterion scores and calculate points
             criterion_scores = feedback.get('criterion_scores', {})
-            total_percentage = feedback.get('total_percentage')
+            from app.services.grading_scores import rubric_percentage
+            total_percentage = rubric_percentage(
+                criterion_scores, rubric.get("grading_criteria", {})
+            ) if has_reference else None
             confidence = feedback.get('confidence', 'medium')
-
-            # Calculate points from percentage
-            if total_percentage is not None:
-                points_earned = (total_percentage / 100.0) * question.points
-            else:
-                # Fallback to old correctness_score if total_percentage not provided
-                correctness_score = feedback.get('correctness_score', 0)
-                points_earned = (correctness_score / 100.0) * question.points if correctness_score is not None else 0
-                total_percentage = correctness_score
+            points_earned = (
+                total_percentage / 100.0 * question.points
+                if total_percentage is not None else None
+            )
+            feedback["total_percentage"] = total_percentage
+            if total_percentage is None:
+                feedback["is_correct"] = None
 
             # Add text-specific metadata + points tracking
             feedback.update({
@@ -919,7 +933,7 @@ class AIFeedbackService:
                 "answer_length": len(student_answer),
                 "reference_answer": correct_answer,
                 # Points and rubric tracking
-                "points_earned": round(points_earned, 2),
+                "points_earned": round(points_earned, 2) if points_earned is not None else None,
                 "points_possible": question.points,
                 "criterion_scores": criterion_scores,
                 "confidence_level": confidence,
@@ -931,7 +945,7 @@ class AIFeedbackService:
             logger.info("💾 PARSED FEEDBACK DATA:")
             logger.info(f"   ✓ is_correct: {feedback.get('is_correct')}")
             logger.info(f"   ✓ total_percentage: {total_percentage}%")
-            logger.info(f"   ✓ points_earned: {points_earned:.2f} / {question.points}")
+            logger.info(f"   ✓ points_earned: {points_earned} / {question.points}")
             logger.info(f"   ✓ confidence: {confidence}")
             logger.info(f"   ✓ criterion_scores: {len(criterion_scores)} criteria")
             logger.info(f"   ✓ strengths: {len(feedback.get('strengths', []))} items")

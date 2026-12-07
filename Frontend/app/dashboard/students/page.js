@@ -157,7 +157,7 @@ const StudentsPageContent = memo(function StudentsPageContent() {
           }
           const feedback = feedbackByAnswerId[answer.id];
           if (feedback?.score !== null && feedback?.score !== undefined) {
-            const scorePercent = feedback.score > 1 ? feedback.score : feedback.score * 100;
+            const scorePercent = feedback.score;
             const passingThreshold = moduleData?.assignment_config?.passing_score || 60;
             return scorePercent >= passingThreshold;
           }

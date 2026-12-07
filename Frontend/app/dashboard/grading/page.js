@@ -441,7 +441,7 @@ function GradingPageContent() {
           if (fb.points_earned !== null && fb.points_earned !== undefined) {
             aiPoints = fb.points_earned;
           } else if (fb.score !== null && fb.score !== undefined && fb.points_possible) {
-            const pct = fb.score > 1 ? fb.score / 100 : fb.score;
+            const pct = fb.score / 100;
             aiPoints = parseFloat((pct * fb.points_possible).toFixed(1));
           }
           initialDrafts[fb.answer_id] = {
@@ -1244,7 +1244,7 @@ function GradingPageContent() {
                                       <span className="text-sm font-bold text-gray-700 dark:text-muted-foreground">AI Analysis</span>
                                       {aiFeedback.score !== null && (
                                         <span className="ml-auto px-3 py-1 rounded-lg bg-primary dark:bg-primary/40 border border-violet-300 dark:border-violet-700 text-sm font-semibold text-primary-foreground shadow-md">
-                                          {Math.round(aiFeedback.score > 1 ? aiFeedback.score : aiFeedback.score * 100)}%
+                                          {Math.round(aiFeedback.score)}%
                                         </span>
                                       )}
                                     </div>
@@ -1280,7 +1280,7 @@ function GradingPageContent() {
                                       let aiPts = aiFeedback.points_earned;
                                       if (aiPts === null || aiPts === undefined) {
                                         if (aiFeedback.score != null && answerData.points_possible) {
-                                          const pct = aiFeedback.score > 1 ? aiFeedback.score / 100 : aiFeedback.score;
+                                          const pct = aiFeedback.score / 100;
                                           aiPts = parseFloat((pct * answerData.points_possible).toFixed(1));
                                         }
                                       }
