@@ -147,12 +147,11 @@ const StudentModuleContent = memo(function StudentModuleContent() {
   const feedbackStats = useMemo(() => {
     const entries = Object.values(feedbackData);
     const total = entries.length;
-    if (total === 0) return { correctCount: 0, total: 0, percentage: 0 };
+    if (total === 0) return { correctCount: 0, partialCount: 0, total: 0, percentage: 0 };
 
-    const correctCount = entries.filter(f => {
-      if (f.teacher_grade) return f.teacher_grade.points_awarded >= f.points_possible;
-      return f.is_correct;
-    }).length;
+    // Match the question cards instead of the model's independent correctness flag.
+    const correctCount = entries.filter(f => questionStatus(f, true) === 'correct').length;
+    const partialCount = entries.filter(f => questionStatus(f, true) === 'partial').length;
 
     let totalPointsEarned = 0;
     let totalPointsPossible = 0;
@@ -163,7 +162,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
       } else {
         const scoreValue = f.correctness_score ?? f.score ?? 0;
         const pointsPossible = f.points_possible || 1;
-        const score = scoreValue > 1 ? scoreValue / 100 : scoreValue;
+        const score = scoreValue / 100;
         totalPointsEarned += score * pointsPossible;
         totalPointsPossible += pointsPossible;
       }
@@ -175,6 +174,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
 
     return {
       correctCount,
+      partialCount,
       total,
       percentage,
       pointsEarned: Math.round(totalPointsEarned * 10) / 10,
@@ -1744,7 +1744,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                 Feedback for Attempt {selectedAttempt}
                               </h3>
                               <p className="text-sm text-gray-600 dark:text-muted-foreground mt-1">
-                            {`${feedbackStats.correctCount} out of ${feedbackStats.total} correct`}
+                            {`${feedbackStats.correctCount} of ${feedbackStats.total} full credit · ${feedbackStats.partialCount} partial credit`}
                           </p>
                         </div>
                       </div>
@@ -1755,6 +1755,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                         <p className="text-sm text-gray-600 dark:text-muted-foreground">
                           {feedbackStats.pointsEarned} / {feedbackStats.pointsPossible} pts
                         </p>
+                        <p className="text-xs text-muted-foreground">Includes partial credit</p>
                       </div>
                     </div>
 
