@@ -8,7 +8,7 @@ function answerText(value) {
 
 function ResponsePair({ answer, references = [] }) {
   const text = answerText(answer);
-  return <div className="grid gap-4 md:grid-cols-2">
+  return <div className={references.length > 0 ? "grid gap-4 md:grid-cols-2" : "grid gap-4"}>
     <div className="min-w-0 rounded-lg border border-border p-4">
       <h4 className="text-sm font-semibold mb-2">Your answer</h4>
       <MathText className="text-base leading-relaxed whitespace-pre-wrap break-words">{text || 'No answer submitted.'}</MathText>

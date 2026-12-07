@@ -1964,7 +1964,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                   </nav>
 
                   {/* All Questions Feedback (Scrollable) */}
-                  <div className="space-y-6">
+                  <div className="min-w-0 space-y-6">
                     {questions.map((question, index) => {
                       const feedback = feedbackData[question.id];
                       const isAnswered = answeredQuestions[question.id];
@@ -1978,7 +1978,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                           aria-label={`Question ${index + 1}`}
                           className="overflow-hidden border-border shadow-none scroll-mt-6 gap-0 py-0 focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/50 px-6 py-3 dark:bg-muted/30">
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/50 px-4 py-3 sm:px-6 dark:bg-muted/30">
                             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                               <span className="text-sm font-semibold">
                                 Question {index + 1} <span className="font-normal text-muted-foreground">of {questions.length}</span>
@@ -1988,7 +1988,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                             </div>
                             {feedback && isAnswered && <ScoreBreakdown feedback={feedback} questionNumber={index + 1} />}
                           </div>
-                          <CardHeader className="pt-5 pb-4">
+                          <CardHeader className="px-4 pt-4 pb-4 sm:px-6">
                             <div className="flex items-start justify-between gap-4">
                               <div className="flex-1">
                                 <MathText embedLinks className="text-lg font-medium text-gray-900 dark:text-foreground leading-relaxed whitespace-pre-wrap">
@@ -2008,7 +2008,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                               </div>
                             </div>
                           </CardHeader>
-                          <CardContent className="space-y-4 pb-6">
+                          <CardContent className="space-y-4 px-4 pb-4 sm:px-6 sm:pb-6">
                             {/* Show generation status indicator ONLY for truly failed states */}
                             {/* IMPORTANT: Only show if feedback EXISTS AND is explicitly failed/timeout */}
                             {/* Don't show if feedback doesn't exist - that's just pending, not failed */}
@@ -2067,7 +2067,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                               feedback.correctness_score !== undefined
                             ) ? (
                               <div className={hasWrittenFeedback(feedback)
-                                ? "grid gap-6 lg:grid-cols-[minmax(0,4fr)_minmax(0,5fr)] lg:items-start"
+                                ? "grid gap-4 xl:grid-cols-[minmax(0,4fr)_minmax(0,5fr)] xl:items-start"
                                 : "space-y-4"}>
                                 <div className="min-w-0 space-y-4">
                                   {/* No AI Feedback Message - Only show when teacher graded but no AI feedback */}

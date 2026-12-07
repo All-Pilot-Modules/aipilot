@@ -26,7 +26,7 @@ function Points({ items }) {
 }
 
 export default function FeedbackPanel({ feedback, children }) {
-  return <aside aria-label="Feedback" className="space-y-6 rounded-lg border border-border p-6">
+  return <aside aria-label="Feedback" className="min-w-0 space-y-6 rounded-lg border border-border p-4 sm:p-6 break-words">
     {feedback.teacher_grade && <Section title="Teacher's grade">
       <p className="text-lg font-semibold tabular-nums">
         {feedback.teacher_grade.points_awarded} / {feedback.points_possible} points
