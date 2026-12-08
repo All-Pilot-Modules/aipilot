@@ -416,7 +416,8 @@ export const auth = {
           },
           body: JSON.stringify({ email }),
         },
-        10000
+        60000,
+        0 // Never automatically repeat a request that replaces a reset code.
       );
 
       if (!response.ok) {

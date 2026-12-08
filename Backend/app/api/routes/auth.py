@@ -401,12 +401,18 @@ def request_password_reset(request: PasswordResetRequest, db: Session = Depends(
     db.commit()
 
     # Send reset email
-    send_reset_password_email(
+    email_sent = send_reset_password_email(
         to_email=user.email,
         username=user.username,
         code=reset_code,
         token=reset_token
     )
+
+    if not email_sent:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Password reset email could not be sent. Please try again later or contact support.",
+        )
 
     return {
         "message": "If an account exists with this email, you will receive a password reset link.",

@@ -3,6 +3,8 @@ Email service for sending verification emails.
 Supports both verification codes and magic links.
 """
 
+import logging
+import re
 import smtplib
 import ssl
 from email.mime.text import MIMEText
@@ -20,6 +22,9 @@ import random
 import string
 import secrets
 from datetime import datetime, timedelta, timezone
+
+
+logger = logging.getLogger(__name__)
 
 
 def generate_verification_code() -> str:
@@ -487,14 +492,14 @@ def send_reset_password_email(to_email: str, username: str, code: str, token: st
     Returns:
         True if email sent successfully, False otherwise
     """
+    stage = "configuration"
     try:
         # Check if email credentials are configured
         if not EMAIL_USERNAME or not EMAIL_PASSWORD:
-            print("Warning: Email credentials not configured. Email not sent.")
-            print(f"Password reset code for {to_email}: {code}")
-            print(f"Password reset token: {token}")
+            logger.error("password_reset_email_failed stage=configuration reason=missing_credentials")
             return False
 
+        stage = "message"
         # Create message
         msg = MIMEMultipart('alternative')
         msg['Subject'] = 'Reset Your Password - AI Pilot'
@@ -511,25 +516,41 @@ def send_reset_password_email(to_email: str, username: str, code: str, token: st
         msg.attach(part1)
         msg.attach(part2)
 
+        stage = "connect"
         # Send email - use SSL for port 465, TLS for port 587
         if EMAIL_PORT == 465:
-            with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT, context=ssl.create_default_context()) as server:
+            with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT, context=ssl.create_default_context(), timeout=10) as server:
                 server.ehlo()
+                stage = "authenticate"
                 server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
+                stage = "send"
                 server.send_message(msg)
         else:
-            with smtplib.SMTP(EMAIL_HOST, EMAIL_PORT) as server:
+            with smtplib.SMTP(EMAIL_HOST, EMAIL_PORT, timeout=10) as server:
                 server.ehlo()
+                stage = "starttls"
                 server.starttls(context=ssl.create_default_context())
                 server.ehlo()
+                stage = "authenticate"
                 server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
+                stage = "send"
                 server.send_message(msg)
 
-        print(f"✅ Password reset email sent to {to_email}")
+        logger.info("password_reset_email_accepted host=%s port=%s", EMAIL_HOST, EMAIL_PORT)
         return True
 
     except Exception as e:
-        print(f"❌ Failed to send password reset email to {to_email}: {str(e)}")
-        print(f"Reset code (for testing): {code}")
-        print(f"Reset token (for testing): {token}")
+        # Log only protocol status, never credentials, message bodies or reset secrets.
+        smtp_code = getattr(e, "smtp_code", None)
+        response = getattr(e, "smtp_error", b"")
+        if isinstance(e, smtplib.SMTPRecipientsRefused) and e.recipients:
+            smtp_code, response = next(iter(e.recipients.values()))
+        if isinstance(response, bytes):
+            response = response.decode("utf-8", errors="replace")
+        enhanced = re.search(r"\b[245]\.\d{1,3}\.\d{1,3}\b", str(response))
+        logger.error(
+            "password_reset_email_failed stage=%s error=%s smtp_code=%s enhanced_status=%s host=%s port=%s",
+            stage, type(e).__name__, smtp_code,
+            enhanced.group(0) if enhanced else None, EMAIL_HOST, EMAIL_PORT,
+        )
         return False

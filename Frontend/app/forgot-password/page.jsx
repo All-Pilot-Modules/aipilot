@@ -64,7 +64,7 @@ export default function ForgotPassword() {
             </div>
             <CardTitle className="text-center">Check Your Email</CardTitle>
             <CardDescription className="text-center">
-              We've sent password reset instructions to
+              If an account exists, password reset instructions will be sent to
             </CardDescription>
             <p className="text-center font-semibold text-primary mt-2">{email}</p>
           </CardHeader>
