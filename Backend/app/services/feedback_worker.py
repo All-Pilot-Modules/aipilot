@@ -1048,39 +1048,6 @@ def _generate_feedback_for_job(db, job: FeedbackJob):
         # The service persists the immutable input fingerprint with the result.
         # Never stamp a reloaded answer's hash onto older/cached feedback here.
 
-        # Lock feedback from students according to the module's grading mode:
-        #   - "manual": AI still grades, but nothing reaches the student until a
-        #               teacher reviews and releases it — always gated (every attempt)
-        #   - "auto":   shown immediately, unless the module explicitly opted into
-        #               require_teacher_approval as a final-attempt safety net
-        from app.models.module import Module
-        module_obj = db.query(Module).filter(Module.id == job.module_id).first()
-        ai_grading_mode = getattr(module_obj, "ai_grading_mode", "auto") or "auto"
-        require_teacher_approval = bool(
-            ((module_obj.ai_config or {}).get("grading", {}) if module_obj else {}).get(
-                "require_teacher_approval", False
-            )
-        )
-
-        gate_reason = None
-        if ai_grading_mode == "manual":
-            gate_reason = "manual grading mode (pending instructor review)"
-        elif ai_grading_mode == "auto" and job.is_final_attempt and require_teacher_approval:
-            gate_reason = "final attempt requires teacher approval"
-
-        if gate_reason:
-            fb = db.query(AIFeedback).filter(
-                AIFeedback.answer_id == job.answer_id,
-                AIFeedback.generation_status == 'completed',
-            ).first()
-            if fb:
-                fb.released = False
-                fb.requires_teacher_review = True
-                db.commit()
-                logger.info(
-                    f"[worker] Feedback {fb.id} marked as unreleased ({gate_reason})"
-                )
-
         # Check if all jobs for this attempt are done and calculate score
         score_args = (job.student_id, str(job.module_id), job.attempt)
         db.commit()  # Scoring opens another session; do not hold a slot waiting for it.

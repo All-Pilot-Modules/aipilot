@@ -134,8 +134,8 @@ export function AppSidebar(props) {
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') router.push('/'); }}
             aria-label="Go to homepage"
           >
-            <div className="w-10 h-10 bg-emerald-700 rounded-lg flex items-center justify-center flex-shrink-0 shadow-sm">
-              <span className="text-white font-bold text-lg">AP</span>
+            <div className="w-10 h-10 bg-primary rounded-lg flex items-center justify-center flex-shrink-0 shadow-sm">
+              <span className="text-primary-foreground font-bold text-lg">AP</span>
             </div>
             <span className="text-xl font-bold text-foreground tracking-tight group-data-[collapsible=icon]:hidden">AI Pilot</span>
           </div>
@@ -147,8 +147,8 @@ export function AppSidebar(props) {
             <button type="button" aria-label="Switch module" className="w-full text-left bg-muted dark:bg-muted/50 rounded-lg p-2 cursor-pointer hover:bg-muted dark:hover:bg-muted/70 transition-all duration-200 border border-border group-data-[collapsible=icon]:hidden">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="w-9 h-9 bg-emerald-700 dark:bg-emerald-700 rounded-lg flex items-center justify-center flex-shrink-0 shadow-sm">
-                    <BookOpen className="w-4 h-4 text-white" />
+                  <div className="w-9 h-9 bg-primary rounded-lg flex items-center justify-center flex-shrink-0 shadow-sm">
+                    <BookOpen className="w-4 h-4 text-primary-foreground" />
                   </div>
                   <div className="flex flex-col min-w-0">
                     <span className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">Module</span>
@@ -174,12 +174,12 @@ export function AppSidebar(props) {
                   className="cursor-pointer"
                 >
                   <div className="flex items-center gap-2 w-full">
-                    <div className="w-6 h-6 bg-emerald-700 dark:bg-emerald-700 rounded flex items-center justify-center flex-shrink-0">
-                      <span className="text-white text-xs font-semibold">{mod.name?.charAt(0)?.toUpperCase() || 'M'}</span>
+                    <div className="w-6 h-6 bg-primary rounded flex items-center justify-center flex-shrink-0">
+                      <span className="text-primary-foreground text-xs font-semibold">{mod.name?.charAt(0)?.toUpperCase() || 'M'}</span>
                     </div>
                     <span className="capitalize truncate flex-1">{mod.name}</span>
                     {module === mod.name && (
-                      <span className="text-emerald-600 dark:text-emerald-400">✓</span>
+                      <span className="text-primary">✓</span>
                     )}
                   </div>
                 </DropdownMenuItem>
@@ -192,7 +192,7 @@ export function AppSidebar(props) {
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() => router.push('/mymodules')}
-              className="cursor-pointer text-emerald-600 dark:text-emerald-400 font-medium"
+              className="cursor-pointer text-primary font-medium"
             >
               <span>View all modules</span>
             </DropdownMenuItem>
@@ -214,7 +214,7 @@ export function AppSidebar(props) {
                     asChild
                     isActive={isActive(item.url)}
                     tooltip={item.title}
-                    className="h-9 px-2 rounded-lg transition-all duration-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 data-[active=true]:bg-emerald-700 data-[active=true]:text-white data-[active=true]:font-semibold data-[active=true]:shadow-sm"
+                    className="h-9 px-2 rounded-lg transition-all duration-200 hover:bg-tertiary data-[active=true]:bg-primary data-[active=true]:text-primary-foreground data-[active=true]:font-semibold data-[active=true]:shadow-sm"
                   >
                     <Link href={item.url} onClick={(e) => { e.stopPropagation(); closeMobileMenu(); }}>
                       <item.icon className="w-4 h-4" />
@@ -239,7 +239,7 @@ export function AppSidebar(props) {
                   asChild
                   isActive={pathname.includes('/dashboard/settings')}
                   tooltip="Settings"
-                  className="h-9 px-2 rounded-lg transition-all duration-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 data-[active=true]:bg-emerald-700 data-[active=true]:text-white data-[active=true]:font-semibold data-[active=true]:shadow-sm"
+                  className="h-9 px-2 rounded-lg transition-all duration-200 hover:bg-tertiary data-[active=true]:bg-primary data-[active=true]:text-primary-foreground data-[active=true]:font-semibold data-[active=true]:shadow-sm"
                 >
                   <Link href={`/dashboard/settings?${moduleParams}`} onClick={(e) => { e.stopPropagation(); closeMobileMenu(); }}>
                     <Settings className="w-4 h-4" />
@@ -261,7 +261,7 @@ export function AppSidebar(props) {
                     asChild
                     isActive={isActive(item.url)}
                     tooltip={item.title}
-                    className="h-9 px-2 rounded-lg transition-all duration-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 data-[active=true]:bg-emerald-700 data-[active=true]:text-white data-[active=true]:font-semibold data-[active=true]:shadow-sm"
+                    className="h-9 px-2 rounded-lg transition-all duration-200 hover:bg-tertiary data-[active=true]:bg-primary data-[active=true]:text-primary-foreground data-[active=true]:font-semibold data-[active=true]:shadow-sm"
                   >
                     <Link href={item.url} onClick={(e) => { e.stopPropagation(); closeMobileMenu(); }}>
                       <item.icon className="w-4 h-4" />
@@ -279,9 +279,9 @@ export function AppSidebar(props) {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label="Account menu" className="w-full text-left flex items-center gap-3 p-2 rounded-lg hover:bg-muted dark:hover:bg-muted/50 cursor-pointer transition-all duration-200 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-2">
-              <Avatar className="h-9 w-9 border-2 border-emerald-700">
+              <Avatar className="h-9 w-9 border-2 border-primary">
                 <AvatarImage src={user?.profile_image} alt={user?.username} />
-                <AvatarFallback className="bg-emerald-700 text-white font-semibold text-sm">
+                <AvatarFallback className="bg-primary text-primary-foreground font-semibold text-sm">
                   {user?.username?.charAt(0)?.toUpperCase() || 'U'}
                 </AvatarFallback>
               </Avatar>

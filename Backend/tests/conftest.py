@@ -27,7 +27,7 @@ os.environ.update({
     "ENV": "testing",
     "LLM_MODEL": "gpt-4o-mini",
     "EMBED_MODEL": "text-embedding-3-large",
-    "EMAIL_USERNAME": "", "EMAIL_PASSWORD": "",
+    "EMAIL_SERVICE": "", "EMAIL_USERNAME": "", "EMAIL_PASSWORD": "",
 })
 _dotenv_patch = patch("dotenv.load_dotenv", return_value=False)
 _dotenv_patch.start()

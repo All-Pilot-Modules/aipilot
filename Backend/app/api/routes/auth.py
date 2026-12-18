@@ -359,12 +359,13 @@ def resend_verification_email(email: str, db: Session = Depends(get_db)):
     db.commit()
 
     # Send verification email
-    send_verification_email(
+    if not send_verification_email(
         to_email=user.email,
         username=user.username,
         code=verification_code,
         token=verification_token
-    )
+    ):
+        raise HTTPException(status_code=503, detail="Verification email could not be sent. Please try again.")
 
     return {
         "message": "Verification email sent successfully",

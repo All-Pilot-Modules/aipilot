@@ -2,6 +2,7 @@
 Chat API routes for AI Tutor chatbot
 """
 from app.services.feedback_visibility import (
+    approved_final,
     content_policy,
     redact_feedback,
     student_feedback_is_available,
@@ -224,15 +225,18 @@ def discuss_feedback(feedback_id: UUID, identity: StudentIdentity = Depends(get_
     # content policy applies here too — otherwise a module that hides the AI
     # explanation would hand it straight back through chat.
     policy = content_policy(module)
-    if not policy['explanation']:
+    approved = approved_final(module, answer.attempt, feedback)
+    if not policy['explanation'] and not (approved and policy['correct_answer'] and not grade):
         raise HTTPException(status_code=403, detail='AI feedback is not shown for this module')
     visible = redact_feedback({
+        'teacher_approved': approved,
         'score': feedback.score,
         'points_earned': feedback.points_earned,
         **{key: data[key] for key in
            ('explanation', 'strengths', 'weaknesses', 'improvement_hint',
             'concept_explanation', 'criterion_scores') if key in data},
     }, module, policy)
+    visible.pop('teacher_approved', None)
     context = {
         'question': question.text, 'options': question.options, 'answer': answer.answer, 'attempt': answer.attempt,
         'teacher_feedback': grade.feedback_text if grade else None,

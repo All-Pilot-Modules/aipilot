@@ -1,3 +1,6 @@
+from math import isfinite
+from pydantic import BaseModel, Field
+from sqlalchemy import func
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from uuid import UUID
@@ -20,6 +23,12 @@ from app.database import get_db
 from app.core.auth import require_roles
 from app.models.user import User
 from app.models.module import Module
+from app.models.student_answer import StudentAnswer
+from app.models.test_submission import TestSubmission
+from app.services.grading_access import grading_module
+from app.services.feedback_visibility import (
+    approve_feedback, get_max_attempts, ai_feedback_allowed_for_attempt, requires_teacher_review,
+)
 
 router = APIRouter()
 
@@ -400,91 +409,56 @@ def generate_batch_feedback(
 
 # ==================== TEACHER GRADING ENDPOINTS ====================
 
+def _submitted_finals(db, module):
+    return db.query(StudentAnswer).join(
+        TestSubmission,
+        (TestSubmission.student_id == StudentAnswer.student_id)
+        & (TestSubmission.module_id == StudentAnswer.module_id)
+        & (TestSubmission.attempt == StudentAnswer.attempt),
+    ).filter(
+        StudentAnswer.module_id == module.id,
+        StudentAnswer.attempt == get_max_attempts(module),
+        StudentAnswer.is_mastery.is_(False),
+    )
+
+
+def _check_submission(db, answer, user):
+    module = grading_module(db, answer.module_id, user)
+    if not _submitted_finals(db, module).filter(StudentAnswer.id == answer.id).first():
+        raise HTTPException(status_code=400, detail="A submitted final answer is required")
+
+
 @router.get("/module/{module_id}/final-submissions")
 def get_final_submissions_for_grading(
     module_id: UUID,
     current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
-    """
-    Get all LAST attempt submissions for a module that need teacher grading.
-    Returns the most recent attempt for each student per question, regardless of max_attempts setting.
-    """
-    from app.models.student_answer import StudentAnswer
+    """List submitted final answers, including partially answered tests."""
     from app.models.question import Question
     from app.models.ai_feedback import AIFeedback
     from app.models.teacher_grade import TeacherGrade
 
-    # Get module
-    module = db.query(Module).filter(Module.id == module_id).first()
-    if not module:
-        raise HTTPException(status_code=404, detail="Module not found")
-    if module.teacher_id != current_user.id and current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Not authorized for this module")
-
-    # Get max_attempts from module config
-    max_attempts = 2  # default
-    if module.assignment_config:
-        max_attempts = module.assignment_config.get('features', {}).get('multiple_attempts', {}).get('max_attempts', 2)
-
-    # Get all answers for this module
-    all_answers = db.query(StudentAnswer).filter(
-        StudentAnswer.module_id == module_id
-    ).all()
-
-    # Group by (student_id, question_id) and keep only the highest attempt
-    answer_map = {}
-    for answer in all_answers:
-        key = (answer.student_id, str(answer.question_id))
-        if key not in answer_map or answer.attempt > answer_map[key].attempt:
-            answer_map[key] = answer
-
-    # Group answers by student to check completeness and max attempts
-    student_answers = {}
-    for key, answer in answer_map.items():
-        student_id, question_id = key
-        if student_id not in student_answers:
-            student_answers[student_id] = []
-        student_answers[student_id].append(answer)
-
-    # Filter to only include students who have:
-    # Used all their allowed attempts (attempt number == max_attempts)
-    # Note: Students don't need to answer ALL questions - just need to have completed their last attempt
-    complete_students = []
-    for student_id, answers in student_answers.items():
-        # Check if all answers are at the max attempt level
-        # (student has exhausted all their attempts)
-        all_at_max_attempt = all(ans.attempt == max_attempts for ans in answers)
-
-        if all_at_max_attempt:
-            complete_students.extend(answers)
-
-    # Get the final answers (only from students who completed their last attempt)
-    final_answers = complete_students
-
+    module = grading_module(db, module_id, current_user)
+    rows = (_submitted_finals(db, module)
+            .join(Question, Question.id == StudentAnswer.question_id)
+            .outerjoin(AIFeedback, AIFeedback.answer_id == StudentAnswer.id)
+            .outerjoin(TeacherGrade, TeacherGrade.answer_id == StudentAnswer.id)
+            .add_columns(Question, AIFeedback, TeacherGrade)
+            .order_by(Question.question_order, Question.id))
     results = []
-    for answer in final_answers:
-        # Get question details
-        question = db.query(Question).filter(Question.id == answer.question_id).first()
-        if not question:
-            continue
-
-        # Get AI feedback (if exists from previous attempts)
-        ai_feedback = db.query(AIFeedback).filter(
-            AIFeedback.answer_id == answer.id
-        ).first()
-
-        # Check if teacher has already graded this
-        teacher_grade = db.query(TeacherGrade).filter(
-            TeacherGrade.answer_id == answer.id
-        ).first()
-
+    final = get_max_attempts(module)
+    expects_review = (ai_feedback_allowed_for_attempt(module, final)
+                      and requires_teacher_review(module, final))
+    for answer, question, ai_feedback, teacher_grade in rows:
+        waiting = expects_review and not ai_feedback and not teacher_grade
         results.append({
             "answer_id": str(answer.id),
             "student_id": answer.student_id,
             "question_id": str(question.id),
             "question_text": question.text,
             "question_type": question.type,
+            "image_url": question.image_url,
             "question_points": question.points,
             "question_options": question.options,  # Include options for MCQ display
             "question_extended_config": question.extended_config,  # For multi-part and other complex types
@@ -492,15 +466,19 @@ def get_final_submissions_for_grading(
             "student_answer": answer.answer,
             "attempt": answer.attempt,  # Include the attempt number
             "submitted_at": answer.submitted_at.isoformat() if answer.submitted_at else None,
+            "ai_score": ai_feedback.score if ai_feedback else None,
+            "ai_criterion_scores": ai_feedback.criterion_scores if ai_feedback else None,
             "ai_suggested_score": ai_feedback.points_earned if ai_feedback else None,
             "ai_feedback": ai_feedback.feedback_data if ai_feedback else None,
             "ai_feedback_explanation": (ai_feedback.feedback_data or {}).get("explanation") if ai_feedback else None,
-            "released": ai_feedback.released if ai_feedback else True,
-            "requires_teacher_review": ai_feedback.requires_teacher_review if ai_feedback else False,
+            "released": ai_feedback.released if ai_feedback else not waiting,
+            "requires_teacher_review": ai_feedback.requires_teacher_review if ai_feedback else waiting,
             "ai_generation_status": ai_feedback.generation_status if ai_feedback else None,
             "teacher_grade": {
                 "points_awarded": teacher_grade.points_awarded,
                 "feedback_text": teacher_grade.feedback_text,
+                "ai_suggested_score": teacher_grade.ai_suggested_score,
+                "overridden_ai": teacher_grade.overridden_ai,
                 "graded_by": teacher_grade.graded_by,
                 "graded_at": teacher_grade.graded_at.isoformat()
             } if teacher_grade else None,
@@ -516,12 +494,23 @@ def get_final_submissions_for_grading(
     }
 
 
+class GradeEdit(BaseModel):
+    points_awarded: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    feedback_text: Optional[str] = None
+
+
+class DraftRelease(GradeEdit):
+    answer_id: UUID
+
+
 @router.post("/teacher-grade")
 def create_or_update_teacher_grade(
     answer_id: UUID = Query(..., description="Student answer ID"),
-    points_awarded: float = Query(..., description="Points awarded by teacher"),
+    edit: Optional[GradeEdit] = None,
+    points_awarded: Optional[float] = Query(None, ge=0, allow_inf_nan=False),
     feedback_text: Optional[str] = Query(None, description="Teacher's feedback"),
     teacher_id: str = Query(..., description="Teacher user ID"),
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
@@ -538,38 +527,37 @@ def create_or_update_teacher_grade(
     answer = db.query(StudentAnswer).filter(StudentAnswer.id == answer_id).first()
     if not answer:
         raise HTTPException(status_code=404, detail="Student answer not found")
+    _check_submission(db, answer, current_user)
+    teacher_id = current_user.id
 
     # Get the question to validate points
     question = db.query(Question).filter(Question.id == answer.question_id).first()
     if not question:
         raise HTTPException(status_code=404, detail="Question not found")
 
-    # Validate points don't exceed maximum
-    if points_awarded > question.points:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Points awarded ({points_awarded}) cannot exceed question points ({question.points})"
-        )
-
-    if points_awarded < 0:
-        raise HTTPException(status_code=400, detail="Points awarded cannot be negative")
-
-    # Get AI suggested score if exists
-    ai_feedback = db.query(AIFeedback).filter(AIFeedback.answer_id == answer_id).first()
-    ai_suggested_score = ai_feedback.points_earned if ai_feedback else None
-
-    # Check if teacher grade already exists
     teacher_grade = db.query(TeacherGrade).filter(TeacherGrade.answer_id == answer_id).first()
+    if edit is not None:
+        points_awarded, feedback_text = edit.points_awarded, edit.feedback_text
+    if points_awarded is None and teacher_grade:
+        points_awarded = teacher_grade.points_awarded
+    if points_awarded is None or not isfinite(points_awarded) or not 0 <= points_awarded <= question.points:
+        raise HTTPException(status_code=400, detail=f"Enter points between 0 and {question.points}")
+
+    ai_feedback = db.query(AIFeedback).filter(AIFeedback.answer_id == answer_id).first()
+    if ai_feedback and ai_feedback.requires_teacher_review and not ai_feedback.released:
+        raise HTTPException(status_code=409, detail="Release the private draft through review")
+    ai_suggested_score = ai_feedback.points_earned if ai_feedback else None
 
     if teacher_grade:
         # Update existing grade
         teacher_grade.points_awarded = points_awarded
-        teacher_grade.feedback_text = feedback_text
+        if feedback_text is not None:
+            teacher_grade.feedback_text = feedback_text
         teacher_grade.ai_suggested_score = ai_suggested_score
         teacher_grade.overridden_ai = (ai_suggested_score is not None and
                                        abs(points_awarded - ai_suggested_score) > 0.01)
         teacher_grade.graded_by = teacher_id
-        # graded_at will auto-update if you have onupdate set, otherwise update manually
+        teacher_grade.graded_at = func.now()
     else:
         # Create new grade
         teacher_grade = TeacherGrade(
@@ -606,6 +594,7 @@ def create_or_update_teacher_grade(
 @router.get("/teacher-grade/{answer_id}")
 def get_teacher_grade(
     answer_id: UUID,
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
@@ -620,6 +609,7 @@ def get_teacher_grade(
     if not teacher_grade:
         raise HTTPException(status_code=404, detail="Teacher grade not found")
 
+    grading_module(db, teacher_grade.module_id, current_user)
     return {
         "grade_id": str(teacher_grade.id),
         "answer_id": str(teacher_grade.answer_id),
@@ -640,7 +630,8 @@ def release_final_feedback(
     answer_id: UUID = Query(..., description="Student answer ID"),
     teacher_id: str = Query(..., description="Teacher user ID"),
     feedback_text: Optional[str] = Query(None, description="Teacher's feedback (overrides AI)"),
-    points_awarded: Optional[float] = Query(None, description="Points awarded (overrides AI)"),
+    points_awarded: Optional[float] = Query(None, ge=0, allow_inf_nan=False),
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
@@ -648,78 +639,88 @@ def release_final_feedback(
     - If feedback_text / points_awarded provided: saves a TeacherGrade and releases.
     - Otherwise: approves the AI draft as-is and releases.
     """
-    from app.models.ai_feedback import AIFeedback
-    from app.models.student_answer import StudentAnswer
-    from app.models.question import Question
-    from app.models.teacher_grade import TeacherGrade
-    import uuid as _uuid
-
-    answer = db.query(StudentAnswer).filter(StudentAnswer.id == answer_id).first()
+    answer = db.get(StudentAnswer, answer_id)
     if not answer:
         raise HTTPException(status_code=404, detail="Answer not found")
-
-    ai_feedback = db.query(AIFeedback).filter(AIFeedback.answer_id == answer_id).first()
-    if not ai_feedback:
-        raise HTTPException(status_code=404, detail="No AI feedback found for this answer")
-
-    if not ai_feedback.requires_teacher_review:
-        raise HTTPException(status_code=400, detail="This answer does not require teacher review")
-
-    question = db.query(Question).filter(Question.id == answer.question_id).first()
-
-    # Validate points
-    if points_awarded is not None:
-        max_pts = question.points if question else float('inf')
-        if points_awarded < 0 or points_awarded > max_pts:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Points ({points_awarded}) must be between 0 and {max_pts}"
-            )
-
-    ai_suggested = ai_feedback.points_earned
-
-    # Create or update TeacherGrade if teacher provided custom values
-    has_overrides = feedback_text is not None or points_awarded is not None
-    if has_overrides:
-        final_points = points_awarded if points_awarded is not None else (ai_suggested or 0)
-        teacher_grade = db.query(TeacherGrade).filter(TeacherGrade.answer_id == answer_id).first()
-
-        if teacher_grade:
-            teacher_grade.points_awarded = final_points
-            if feedback_text is not None:
-                teacher_grade.feedback_text = feedback_text
-            teacher_grade.ai_suggested_score = ai_suggested
-            teacher_grade.overridden_ai = (
-                ai_suggested is not None and abs(final_points - ai_suggested) > 0.01
-            )
-            teacher_grade.graded_by = teacher_id
-        else:
-            teacher_grade = TeacherGrade(
-                id=_uuid.uuid4(),
-                answer_id=answer_id,
-                student_id=answer.student_id,
-                question_id=answer.question_id,
-                module_id=answer.module_id,
-                points_awarded=final_points,
-                feedback_text=feedback_text,
-                ai_suggested_score=ai_suggested,
-                overridden_ai=(
-                    ai_suggested is not None and abs(final_points - ai_suggested) > 0.01
-                ),
-                graded_by=teacher_id,
-            )
-            db.add(teacher_grade)
-
-    # Release the feedback
-    ai_feedback.released = True
-    db.commit()
-
+    edit = DraftRelease(answer_id=answer_id, points_awarded=points_awarded, feedback_text=feedback_text)
+    release_selected_feedback(answer.module_id, answer.student_id, [edit], current_user, db)
     return {
-        "success": True,
-        "answer_id": str(answer_id),
-        "released": True,
-        "has_teacher_grade": has_overrides,
+        "success": True, "answer_id": str(answer_id), "released": True,
+        "has_teacher_grade": feedback_text is not None or points_awarded is not None,
     }
+
+
+@router.post("/review/release-selected")
+def release_selected_feedback(
+    module_id: UUID,
+    student_id: str,
+    edits: List[DraftRelease],
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
+    db: Session = Depends(get_db),
+):
+    """Publish exactly the reviewed drafts and their edits in one transaction."""
+    from app.models.ai_feedback import AIFeedback
+    from app.models.question import Question
+    from app.models.teacher_grade import TeacherGrade
+
+    module = grading_module(db, module_id, current_user)
+    selected = {edit.answer_id: edit for edit in edits}
+    if not selected or len(selected) != len(edits):
+        raise HTTPException(status_code=400, detail="Select one or more distinct answers")
+
+    rows = (
+        _submitted_finals(db, module)
+        .join(AIFeedback, AIFeedback.answer_id == StudentAnswer.id)
+        .join(Question, Question.id == StudentAnswer.question_id)
+        .filter(
+            StudentAnswer.student_id == student_id, StudentAnswer.id.in_(selected.keys()),
+            AIFeedback.requires_teacher_review.is_(True), AIFeedback.released.is_(False),
+            AIFeedback.generation_status == "completed",
+        )
+        .add_columns(AIFeedback, Question.points)
+        .order_by(StudentAnswer.id)
+        .with_for_update(of=AIFeedback)
+        .all()
+    )
+    if len(rows) != len(selected) or any((fb.feedback_data or {}).get("fallback") for _, fb, _ in rows):
+        raise HTTPException(status_code=409, detail="Some drafts are no longer available. Refresh and review your selection.")
+
+    grades = {g.answer_id: g for g in db.query(TeacherGrade).filter(
+        TeacherGrade.answer_id.in_(selected.keys())
+    )}
+    changes = []
+    for answer, fb, maximum in rows:
+        edit = selected[answer.id]
+        if edit.points_awarded is None and edit.feedback_text is None:
+            continue
+        suggested = fb.points_earned
+        if suggested is None and fb.score is not None:
+            suggested = maximum * fb.score / 100
+        points = edit.points_awarded
+        if points is None:
+            points = grades[answer.id].points_awarded if answer.id in grades else suggested
+        if points is None or not isfinite(points) or not 0 <= points <= maximum:
+            raise HTTPException(status_code=400, detail=f"Enter points between 0 and {maximum}")
+        changes.append((answer, edit, points, suggested))
+
+    for answer, edit, points, suggested in changes:
+        grade = grades.get(answer.id)
+        if grade is None:
+            grade = TeacherGrade(answer_id=answer.id, module_id=module_id,
+                                 student_id=student_id, question_id=answer.question_id)
+            db.add(grade)
+        grade.points_awarded = points
+        if edit.feedback_text is not None:
+            grade.feedback_text = edit.feedback_text
+        grade.ai_suggested_score = suggested
+        grade.overridden_ai = suggested is not None and points != suggested
+        grade.graded_by = current_user.id
+        grade.graded_at = func.now()
+
+    for _, fb, _ in rows:
+        approve_feedback(fb)
+    db.commit()
+    return {"success": True, "released_count": len(rows)}
 
 
 @router.post("/review/release-bulk")
@@ -727,6 +728,7 @@ def release_final_feedback_bulk(
     module_id: UUID = Query(..., description="Module ID"),
     student_id: str = Query(..., description="Student ID"),
     teacher_id: str = Query(..., description="Teacher user ID"),
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
@@ -736,12 +738,14 @@ def release_final_feedback_bulk(
     from app.models.ai_feedback import AIFeedback
     from app.models.student_answer import StudentAnswer
 
+    module = grading_module(db, module_id, current_user)
+    ids = _submitted_finals(db, module).filter(
+        StudentAnswer.student_id == student_id
+    ).with_entities(StudentAnswer.id)
     unreleased = (
         db.query(AIFeedback)
-        .join(StudentAnswer, AIFeedback.answer_id == StudentAnswer.id)
         .filter(
-            StudentAnswer.student_id == student_id,
-            StudentAnswer.module_id == module_id,
+            AIFeedback.answer_id.in_(ids),
             AIFeedback.requires_teacher_review == True,
             AIFeedback.released == False,
             AIFeedback.generation_status == 'completed',
@@ -749,8 +753,9 @@ def release_final_feedback_bulk(
         .all()
     )
 
+    unreleased = [fb for fb in unreleased if not (fb.feedback_data or {}).get("fallback")]
     for fb in unreleased:
-        fb.released = True
+        approve_feedback(fb)
 
     if unreleased:
         db.commit()
@@ -767,6 +772,7 @@ def release_final_feedback_bulk(
 def get_teacher_grades_for_student(
     module_id: UUID,
     student_id: str,
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
@@ -777,6 +783,7 @@ def get_teacher_grades_for_student(
     from app.models.question import Question
     from app.models.student_answer import StudentAnswer
 
+    grading_module(db, module_id, current_user)
     # Get all teacher grades for this student in this module
     teacher_grades = db.query(TeacherGrade).filter(
         TeacherGrade.module_id == module_id,

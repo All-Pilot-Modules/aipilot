@@ -152,6 +152,7 @@ def get_student_answers_by_module(db: Session, module_id: UUID) -> List[dict]:
             "module_id": answer.module_id,
             "document_id": answer.document_id,
             "answer": answer.answer,
+            "is_mastery": answer.is_mastery,
             "attempt": answer.attempt,
             "submitted_at": answer.submitted_at,
             "question_text": question_text,

@@ -122,3 +122,34 @@ def test_long_discussion_retains_original_feedback_context():
     assert messages[1]['content'] == first.content
     assert sum(item['content'] == first.content for item in messages) == 1
     assert messages[-2]['content'] == 'Turn 11'
+
+
+def test_discuss_approved_final_preserves_key_only_learning_policy(
+    client, db_session, test_module, student_answer_text, student_session
+):
+    test_module.assignment_config = {"features": {"multiple_attempts": {"max_attempts": 2}}}
+    test_module.ai_config = {"grading": {
+        "show_explanation_to_student": False, "show_correct_answer_to_student": True,
+        "show_hints_to_student": False, "show_score_to_student": False,
+        "require_teacher_approval": True, "final_attempt_mode": "learn",
+    }}
+    feedback = AIFeedback(
+        answer_id=student_answer_text.id, generation_status="completed", released=True,
+        score=25, points_earned=0.25, points_possible=1,
+        feedback_data={"explanation": "Review the product rule", "strengths": ["Private"],
+                       "improvement_hint": "Private", "teacher_approved": True},
+    )
+    db_session.add(feedback)
+    db_session.flush()
+    url = f"/api/chat/feedback/{feedback.id}/discuss"
+    assert client.post(url, headers=student_session).status_code == 403
+    student_answer_text.attempt = 2
+    db_session.flush()
+    with patch("app.api.routes.chat.get_chatbot_response", return_value={"response": "Let's review."}) as ai:
+        response = client.post(url, headers=student_session)
+    assert response.status_code == 200, response.text
+    context = json.loads(ai.call_args.kwargs["student_question"].split("\n\n", 1)[1])
+    assert context["feedback"]["explanation"] == "Review the product rule"
+    assert context["feedback"]["improvement_hint"] is None
+    assert context["feedback"]["strengths"] is None
+    assert context["score"] is None

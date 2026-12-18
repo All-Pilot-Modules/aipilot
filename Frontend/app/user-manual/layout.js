@@ -80,7 +80,7 @@ export default function UserManualLayout({ children }) {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex gap-6 py-6">
         {/* Sidebar - Desktop */}
         <aside className="hidden md:block w-64 flex-shrink-0">
-          <nav className="sticky top-20 space-y-1 max-h-[calc(100vh-6rem)] overflow-y-auto pr-2">
+          <nav className="sticky top-[calc(5rem+var(--auth-header-height,0rem))] space-y-1 max-h-[calc(100vh-6rem-var(--auth-header-height,0rem))] overflow-y-auto pr-2">
             {sections.map((section) => {
               const Icon = section.icon;
               const isActive = pathname === section.href;

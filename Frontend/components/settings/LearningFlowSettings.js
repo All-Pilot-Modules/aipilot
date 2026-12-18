@@ -36,6 +36,7 @@ export default function LearningFlowSettings({ formData, setFormData }) {
   const support = !timing ? 'nothing' : answer && prose ? 'both' : answer ? 'answer' : prose ? 'ai' : 'custom';
   const final = (grading.final_attempt_mode || 'submit_only') === 'submit_only' ? 'teacher'
     : holdEvery || grading.require_teacher_approval ? 'review' : 'auto';
+  const approvedWithKey = count > 1 && final === 'review' && answer && !prose;
   const scores = grading.show_score_to_student ?? true;
   const patch = (gradePatch = {}, attemptPatch = {}) => setFormData(previous => ({
     ...previous,
@@ -119,7 +120,7 @@ export default function LearningFlowSettings({ formData, setFormData }) {
         <div className="flex items-start justify-between gap-6 py-5">
           <div>
             <label htmlFor="flow-scores" className="text-sm font-medium cursor-pointer">Show scores and correctness</label>
-            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Applies to learning and final results, including teacher grades. Turn off for an answer-only research condition.</p>
+            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">Applies to learning and final results, including teacher grades. Turning this off hides points and correctness labels.</p>
           </div>
           <Switch id="flow-scores" checked={scores} onCheckedChange={value => patch({ show_score_to_student: value })} className="shrink-0 mt-1" />
         </div>
@@ -131,7 +132,11 @@ export default function LearningFlowSettings({ formData, setFormData }) {
             {SUPPORT.filter(option => option.value !== 'nothing').map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
             <option value="custom">Score only (if scores are enabled)</option>
           </select>
-        </div> : final !== 'teacher' && <p className="text-sm leading-relaxed text-muted-foreground">Final AI results use the same content choices as learning attempts: {contentLabel.toLowerCase()}. Teacher-written feedback is separate.</p>}
+        </div> : approvedWithKey ? (
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            Learning attempts show the answer key only. On the final attempt, students also see the feedback you approve or edit.
+          </p>
+        ) : final !== 'teacher' && <p className="text-sm leading-relaxed text-muted-foreground">Final AI results use the same content choices as learning attempts: {contentLabel.toLowerCase()}. Teacher-written feedback is separate.</p>}
         <details className="mt-5 border-t border-border pt-4" open={holdEvery || undefined}>
           <summary className="cursor-pointer py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Review every attempt</summary>
           <div className="flex items-start justify-between gap-6 py-3">
@@ -161,6 +166,7 @@ export default function LearningFlowSettings({ formData, setFormData }) {
         <li>
           <p className="font-semibold">Attempt {count} · Final</p>
           <p className="mt-1 text-muted-foreground leading-relaxed">{final === 'teacher' ? 'Teacher grades the submission.' : final === 'review' ? 'AI draft → teacher review → release.' : 'AI evaluation → automatic release.'}</p>
+          {approvedWithKey && <p className="mt-1 text-muted-foreground leading-relaxed">Answer key and teacher-approved feedback.</p>}
         </li>
         <li className="border-t border-border pt-4">
           <p className="font-medium">Scores {scores ? 'visible when available' : 'hidden'}</p>

@@ -68,6 +68,7 @@ SUPABASE_STORAGE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET", "documents")
 SUPABASE_USER_BUCKET = os.getenv("SUPABASE_USER_BUCKET", "user-assets")
 
 # === Email Configuration ===
+RESEND_API_KEY = os.getenv("EMAIL_SERVICE", "").strip()
 EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USERNAME = os.getenv("EMAIL_USERNAME")

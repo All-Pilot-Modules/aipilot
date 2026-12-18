@@ -1,3 +1,4 @@
+import { brand } from "@/lib/brand";
 import { ImageResponse } from 'next/og';
 
 export const size = {
@@ -12,7 +13,7 @@ export default function Icon() {
     (
       <div
         style={{
-          background: '#047857',
+          background: brand.primary,
           width: '100%',
           height: '100%',
           display: 'flex',
@@ -23,7 +24,7 @@ export default function Icon() {
       >
         <span
           style={{
-            color: 'white',
+            color: brand.onPrimary,
             fontSize: 14,
             fontWeight: 700,
             letterSpacing: '-0.5px',

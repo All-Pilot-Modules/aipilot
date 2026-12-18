@@ -11,7 +11,60 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Leave space for the signed-in h-16 header when scrolling or focusing links. */
+html:has([data-auth-header="signed-in"]) {
+  --auth-header-height: 4rem;
+  scroll-padding-top: var(--auth-header-height);
+
+  & [data-slot="sidebar-container"] {
+    top: var(--auth-header-height);
+    height: calc(100svh - var(--auth-header-height));
+  }
+
+  & :is(header, div).sticky.top-0 {
+    top: var(--auth-header-height);
+  }
+
+  & .sticky.top-6 {
+    top: calc(var(--auth-header-height) + 1.5rem);
+  }
+
+  @media (min-width: 64rem) {
+    & .lg\:sticky.lg\:top-6:not([role="dialog"] *) {
+      top: calc(var(--auth-header-height) + 1.5rem);
+    }
+  }
+}
+
+/* Existing emerald and teal utilities follow the AP brand. Use semantic roles in new UI. */
+@theme {
+  --color-emerald-50: color-mix(in srgb, var(--brand) 6%, white);
+  --color-teal-50: var(--color-emerald-50);
+  --color-emerald-100: color-mix(in srgb, var(--brand) 12%, white);
+  --color-teal-100: var(--color-emerald-100);
+  --color-emerald-200: color-mix(in srgb, var(--brand) 24%, white);
+  --color-teal-200: var(--color-emerald-200);
+  --color-emerald-300: color-mix(in srgb, var(--brand) 40%, white);
+  --color-teal-300: var(--color-emerald-300);
+  --color-emerald-400: color-mix(in srgb, var(--brand) 60%, white);
+  --color-teal-400: var(--color-emerald-400);
+  --color-emerald-500: color-mix(in srgb, var(--brand) 78%, white);
+  --color-teal-500: var(--color-emerald-500);
+  --color-emerald-600: color-mix(in srgb, var(--brand) 91%, white);
+  --color-teal-600: var(--color-emerald-600);
+  --color-emerald-700: var(--brand);
+  --color-teal-700: var(--color-emerald-700);
+  --color-emerald-800: color-mix(in srgb, var(--brand) 83%, black);
+  --color-teal-800: var(--color-emerald-800);
+  --color-emerald-900: color-mix(in srgb, var(--brand) 65%, black);
+  --color-teal-900: var(--color-emerald-900);
+  --color-emerald-950: color-mix(in srgb, var(--brand) 38%, black);
+  --color-teal-950: var(--color-emerald-950);
+}
+
 @theme inline {
+  --color-tertiary: var(--tertiary);
+  --color-tertiary-foreground: var(--tertiary-foreground);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
@@ -144,19 +197,21 @@
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: #047857;
-  --primary-foreground: #ffffff;
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
+  --primary: var(--brand);
+  --primary-foreground: var(--on-brand);
+  --secondary: #f1f5f9;
+  --secondary-foreground: #1e293b;
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.556 0 0);
-  --accent: #ecfdf5;
-  --accent-foreground: oklch(0.205 0 0);
+  --tertiary: color-mix(in srgb, var(--primary) 7%, var(--card));
+  --tertiary-foreground: color-mix(in srgb, var(--primary) 75%, black);
+  --accent: var(--tertiary);
+  --accent-foreground: var(--tertiary-foreground);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: #ffffff;
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: #059669;
+  --ring: var(--primary);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -165,9 +220,9 @@
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: var(--ring);
 }
@@ -180,19 +235,21 @@
   --card-foreground: var(--foreground);
   --popover: #182234;
   --popover-foreground: var(--foreground);
-  --primary: #34d399;
-  --primary-foreground: #052e16;
+  --primary: color-mix(in srgb, var(--brand) 45%, white);
+  --primary-foreground: var(--background);
   --secondary: #1e293b;
   --secondary-foreground: var(--foreground);
   --muted: #1e293b;
   --muted-foreground: #a8b5c7;
-  --accent: #29364b;
-  --accent-foreground: var(--foreground);
+  --tertiary: color-mix(in srgb, var(--primary) 12%, var(--card));
+  --tertiary-foreground: var(--primary);
+  --accent: var(--tertiary);
+  --accent-foreground: var(--tertiary-foreground);
   --destructive: #fca5a5;
   --destructive-foreground: #450a0a;
   --border: #334155;
   --input: #64748b;
-  --ring: #34d399;
+  --ring: var(--primary);
   --chart-1: #818cf8;
   --chart-2: #34d399;
   --chart-3: #fbbf24;
@@ -225,7 +282,7 @@
   [tabindex]:focus-visible,
   [role="button"]:focus-visible,
   [role="link"]:focus-visible {
-    @apply outline-2 outline-offset-2 outline-emerald-600 dark:outline-emerald-400;
+    @apply outline-2 outline-offset-2 outline-ring;
   }
 
   /* Ensure focus is never hidden */

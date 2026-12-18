@@ -7,6 +7,9 @@ import StudentLearningMemory from '@/components/StudentLearningMemory';
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { MathText } from "@/components/MathText";
+import StudentFeedbackPreview from "@/components/student/StudentFeedbackPreview";
+import FeedbackPanel from "@/components/student/FeedbackPanel";
+import { teacherAttempts, releasedPoints } from "@/lib/feedbackState.mjs";
 import { StatusDot, STATUS_STYLES } from "@/components/student/QuestionStatus";
 import { AppSidebar } from "@/components/app-sidebar";
 import { SiteHeader } from "@/components/site-header";
@@ -39,19 +42,6 @@ function AnswerBox({ title, tone = 'neutral', children }) {
     <h4 className={`mb-2 text-sm font-semibold ${t.title}`}>{title}</h4>
     {children}
   </div>;
-}
-
-function FeedbackSection({ title, children }) {
-  return <section className="space-y-2">
-    <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{title}</h4>
-    {children}
-  </section>;
-}
-
-function FeedbackPoints({ items }) {
-  return <ul className="space-y-1.5 pl-5">
-    {items.map((item, idx) => <li key={idx} className="list-disc text-sm leading-relaxed marker:text-muted-foreground"><MathText inline>{item}</MathText></li>)}
-  </ul>;
 }
 
 function StudentDetailPageContent() {
@@ -136,7 +126,7 @@ function StudentDetailPageContent() {
       setLoadingData(true);
       setError('');
 
-      setModuleData(module);
+      setModuleData({ ...module, max_attempts: module.assignment_config?.features?.multiple_attempts?.max_attempts ?? module.max_attempts });
 
       // Fetch survey+response, answers, and feedback ALL IN PARALLEL
       const [surveyResult, moduleAnswersResponse, feedbackResult] = await Promise.all([
@@ -168,14 +158,14 @@ function StudentDetailPageContent() {
 
       // Process answers
       const allModuleAnswers = moduleAnswersResponse.data || moduleAnswersResponse || [];
-      const studentModuleAnswers = allModuleAnswers.filter(answer => answer.student_id === studentId);
+      const studentModuleAnswers = allModuleAnswers.filter(answer => answer.student_id === studentId && !answer.is_mastery);
 
       // Process feedback
       let feedbackData = feedbackResult?.data || feedbackResult || [];
       let feedbackByAnswerId = {};
       let teacherGradesByAnswerId = {};
       feedbackData.forEach(feedback => {
-        feedbackByAnswerId[feedback.answer_id] = feedback;
+        feedbackByAnswerId[feedback.answer_id] ??= feedback;
         if (feedback.teacher_grade) {
           teacherGradesByAnswerId[feedback.answer_id] = feedback.teacher_grade;
         }
@@ -215,107 +205,13 @@ function StudentDetailPageContent() {
           : null
       };
 
-      // Calculate performance metrics across ALL attempts
-      const totalQuestions = questions.length;
-
-      // Count UNIQUE questions answered (not total answers, to avoid counting multiple attempts)
-      const uniqueQuestionIds = new Set(studentModuleAnswers.map(answer => answer.question_id));
-      const answeredQuestions = uniqueQuestionIds.size;
-
-      // For each unique question, get the most recent answer to check correctness
-      const correctAnswers = Array.from(uniqueQuestionIds).filter(questionId => {
-        // Get all answers for this question, sorted by date (most recent first)
-        const answersForQuestion = studentModuleAnswers
-          .filter(answer => answer.question_id === questionId)
-          .sort((a, b) => new Date(b.submitted_at) - new Date(a.submitted_at));
-
-        // Check if the most recent answer is correct
-        const mostRecentAnswer = answersForQuestion[0];
-        const question = questions.find(q => q.id === questionId);
-        const questionType = (mostRecentAnswer.question_type || question?.question_type || '').toLowerCase();
-        const isMCQ = questionType === 'mcq' || questionType === 'multiple_choice';
-
-        // For MCQ: use binary correct/incorrect
-        if (isMCQ) {
-          if (typeof mostRecentAnswer.answer === 'object' && typeof mostRecentAnswer.correct_answer === 'object') {
-            return JSON.stringify(mostRecentAnswer.answer) === JSON.stringify(mostRecentAnswer.correct_answer);
-          }
-          return mostRecentAnswer.answer === mostRecentAnswer.correct_answer;
-        }
-
-        // For short/essay questions: use AI score with 60% threshold
-        const feedback = feedbackByAnswerId[mostRecentAnswer.id];
-        if (feedback?.score !== null && feedback?.score !== undefined) {
-          const scorePercent = feedback.score;
-          return scorePercent >= 60; // 60% or higher counts as "correct"
-        }
-
-        // Fallback to boolean check if no score available
-        if (typeof mostRecentAnswer.answer === 'object' && typeof mostRecentAnswer.correct_answer === 'object') {
-          return JSON.stringify(mostRecentAnswer.answer) === JSON.stringify(mostRecentAnswer.correct_answer);
-        }
-        return mostRecentAnswer.answer === mostRecentAnswer.correct_answer;
-      }).length;
-
-      // --- Compute per-attempt scores for attempt comparison ---
-      const isCorrectForScoring = (answer, question) => {
-        const questionType = (answer.question_type || question?.question_type || '').toLowerCase();
-        const isMCQ = questionType === 'mcq' || questionType === 'multiple_choice';
-        if (isMCQ) {
-          if (typeof answer.answer === 'object' && typeof answer.correct_answer === 'object') {
-            return JSON.stringify(answer.answer) === JSON.stringify(answer.correct_answer);
-          }
-          return answer.answer === answer.correct_answer;
-        }
-        const fb = feedbackByAnswerId[answer.id];
-        if (fb?.score !== null && fb?.score !== undefined) {
-          const sp = fb.score;
-          return sp >= 60;
-        }
-        if (typeof answer.answer === 'object' && typeof answer.correct_answer === 'object') {
-          return JSON.stringify(answer.answer) === JSON.stringify(answer.correct_answer);
-        }
-        return answer.answer === answer.correct_answer;
-      };
-
-      const attemptScores = attempts.map(attemptNum => {
-        const attemptAnswers = studentModuleAnswers.filter(a => (a.attempt || 1) === attemptNum);
-        const answered = attemptAnswers.length;
-        const correct = attemptAnswers.filter(a => {
-          const q = questions.find(qq => qq.id === a.question_id);
-          return isCorrectForScoring(a, q);
-        }).length;
-        return {
-          attempt: attemptNum,
-          answered,
-          correct,
-          score: answered > 0 ? Math.round((correct / answered) * 100) : 0
-        };
-      }).sort((a, b) => a.attempt - b.attempt);
-
-      // --- Grade status counts ---
-      const allStudentAnswerIds = studentModuleAnswers.map(a => a.id);
-      const teacherGradedCount = allStudentAnswerIds.filter(id => feedbackByAnswerId[id]?.teacher_grade).length;
-      const aiOnlyCount = allStudentAnswerIds.filter(id => feedbackByAnswerId[id] && !feedbackByAnswerId[id]?.teacher_grade).length;
-      const ungradedCount = allStudentAnswerIds.filter(id => !feedbackByAnswerId[id]).length;
-
-      const studentWithPerformance = {
+      const attemptScores = teacherAttempts(questions, studentModuleAnswers, feedbackByAnswerId);
+      setStudent({
         ...studentInfo,
-        total_questions: totalQuestions,
-        completed_questions: answeredQuestions,
-        avg_score: answeredQuestions > 0 ? Math.round((correctAnswers / answeredQuestions) * 100) : 0,
-        progress: Math.min(100, Math.round((answeredQuestions / totalQuestions) * 100)),
-        correct_answers: correctAnswers,
-        incorrect_answers: answeredQuestions - correctAnswers,
-        unanswered: totalQuestions - answeredQuestions,
-        total_attempts: attempts.length,
+        total_questions: questions.length,
+        total_attempts: attemptScores.length,
         attempt_scores: attemptScores,
-        teacher_graded_count: teacherGradedCount,
-        ai_only_count: aiOnlyCount,
-        ungraded_count: ungradedCount
-      };
-
-      setStudent(studentWithPerformance);
+      });
 
       // Format answers properly - helper function
       const formatAnswer = (answer, options) => {
@@ -383,43 +279,6 @@ function StudentDetailPageContent() {
           return answer;
         };
 
-      // Simple helper function to extract option ID from answer for comparison
-      const extractOptionId = (answer) => {
-        if (!answer) return null;
-
-        // New format: {selected_option_id: "A"}
-        if (typeof answer === 'object' && answer.selected_option_id) {
-          return answer.selected_option_id.toUpperCase();
-        }
-
-        // Old format: {selected_option: "A"}
-        if (typeof answer === 'object' && answer.selected_option) {
-          return answer.selected_option.toUpperCase();
-        }
-
-        // Plain string format
-        if (typeof answer === 'string') {
-          const trimmed = answer.trim();
-          // If it's a single letter (A, B, C, D), return uppercase
-          if (trimmed.length === 1 && /[A-Za-z]/.test(trimmed)) {
-            return trimmed.toUpperCase();
-          }
-          // For text responses, return as-is
-          return trimmed;
-        }
-
-        return null;
-      };
-
-      // Simple comparison function
-      const isAnswerCorrect = (studentAnswer, correctOptionId, correctAnswer) => {
-        // For MCQ: compare option IDs
-        const studentOptionId = extractOptionId(studentAnswer);
-        const correctId = (correctOptionId || correctAnswer || '').trim().toUpperCase();
-
-        return studentOptionId === correctId;
-      };
-
       // Build question data from ALL questions, matching with student answers
       const studentQuestionData = questions.map((question) => {
         // Find all answers for this question from the student (across all attempts)
@@ -466,7 +325,7 @@ function StudentDetailPageContent() {
             image_url: question.image_url || null,
             correct_answer: formatAnswer(correctOptionId || correctAnswer, options),
             student_answer: formatAnswer(studentAnswerValue, options),
-            is_correct: isAnswerCorrect(studentAnswerValue, correctOptionId, correctAnswer),
+            points: question.points,
             answered_at: studentAnswer.submitted_at,
             attempt: studentAnswer.attempt || 1,
             options: options,
@@ -478,19 +337,7 @@ function StudentDetailPageContent() {
 
       setStudentAnswers(studentQuestionData);
 
-      // Find the attempt with the most recent feedback (highest attempt number with feedback)
-      // This ensures students see their feedback after submission, not empty final attempts
-      const attemptsWithFeedback = attempts.filter(attemptNum => {
-        const answersInAttempt = studentQuestionData.filter(q => q.attempt === attemptNum);
-        return answersInAttempt.some(q => q.answer_id && feedbackByAnswerId[q.answer_id]);
-      });
-
-      // Default to attempt with feedback, or most recent attempt if none have feedback
-      const defaultAttempt = attemptsWithFeedback.length > 0
-        ? attemptsWithFeedback[0]  // Already sorted descending, so this is the most recent with feedback
-        : (attempts.length > 0 ? attempts[0] : 1); // Fall back to most recent attempt or 1
-
-      setSelectedAttempt(defaultAttempt);
+      setSelectedAttempt(attempts[0]);
 
     } catch (error) {
       console.error('Error fetching student details:', error);
@@ -545,45 +392,19 @@ function StudentDetailPageContent() {
     });
   };
 
-  // Get result badge for a question
+  const current = student?.attempt_scores.find(row => row.attempt === selectedAttempt);
+  const scoreText = current?.percentage == null ? '—' : `${current.percentage}%`;
+  const progress = student?.total_questions ? Math.round(100 * (current?.submitted ?? 0) / student.total_questions) : 0;
+
   const getResultBadge = (questionData) => {
-    const feedback = getAIFeedback(questionData.answer_id);
-    const teacherGrade = teacherGradesMap[questionData.answer_id];
-    const questionType = questionData.question_type?.toLowerCase();
-    // Detect MCQ by type OR by presence of options
-    let qHasOptions = false;
-    if (questionData.options) {
-      try {
-        const opts = typeof questionData.options === 'string' ? JSON.parse(questionData.options) : questionData.options;
-        qHasOptions = opts && typeof opts === 'object' && Object.keys(opts).length > 0;
-      } catch (e) { /* ignore */ }
-    }
-    const isMCQ = questionType === 'mcq' || questionType === 'multiple_choice' || qHasOptions;
-
-    if (questionData.student_answer === null) {
-      return { label: 'Unanswered', status: 'unanswered', points: null };
-    }
-
-    if (isMCQ) {
-      return questionData.is_correct
-        ? { label: 'Correct', status: 'correct', points: '1/1' }
-        : { label: 'Incorrect', status: 'incorrect', points: '0/1' };
-    }
-
-    // Essay/short answer with score
-    if (feedback?.score !== null && feedback?.score !== undefined) {
-      const scorePercent = Math.round(feedback.score);
-      const pointsEarned = teacherGrade?.points_awarded ?? (feedback.points_earned != null ? feedback.points_earned : null);
-      const pointsPossible = feedback.points_possible || null;
-      const pointsDisplay = pointsEarned != null && pointsPossible != null ? `${pointsEarned}/${pointsPossible}` : `${scorePercent}%`;
-
-      const status = scorePercent >= 80 ? 'correct' : scorePercent >= 40 ? 'partial' : 'incorrect';
-      return { label: pointsDisplay, status, points: pointsDisplay, percent: scorePercent };
-    }
-
-    return questionData.is_correct
-      ? { label: 'Correct', status: 'correct', points: null }
-      : { label: 'Incorrect', status: 'incorrect', points: null };
+    const item = getAIFeedback(questionData.answer_id);
+    const grade = releasedPoints(item, questionData.points);
+    const status = grade?.status ?? (!questionData.answer_id ? 'unanswered' : 'pending');
+    return {
+      status, label: STATUS_STYLES[status].label,
+      points: grade ? `${grade.points}/${grade.max}` : null,
+      percent: grade?.percentage ?? null,
+    };
   };
 
   // Function to get formatted AI feedback text for export
@@ -641,20 +462,7 @@ function StudentDetailPageContent() {
 
     const csvData = studentAnswers.map((questionData, index) => {
       const feedback = getAIFeedback(questionData.answer_id);
-      const questionType = questionData.question_type?.toLowerCase();
-      const isMCQ = questionType === 'mcq' || questionType === 'multiple_choice';
-
-      // Determine result display
-      let resultDisplay;
-      if (questionData.student_answer === null) {
-        resultDisplay = 'Pending';
-      } else if (isMCQ) {
-        resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
-      } else if (feedback?.score !== null && feedback?.score !== undefined) {
-        resultDisplay = `${Math.round(feedback.score)}%`;
-      } else {
-        resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
-      }
+      const result = getResultBadge(questionData);
 
       return [
         index + 1,
@@ -663,8 +471,8 @@ function StudentDetailPageContent() {
         escapeCSV(questionData.question_type || 'Unknown'),
         escapeCSV(questionData.correct_answer || 'Not specified'),
         escapeCSV(questionData.student_answer || 'Not Answered'),
-        resultDisplay,
-        feedback?.score ? `${Math.round(feedback.score)}%` : 'N/A',
+        result.label,
+        result.percent != null ? `${result.percent}%` : 'N/A',
         escapeCSV(feedback?.explanation || ''),
         escapeCSV(feedback?.strengths?.join('; ') || ''),
         escapeCSV(feedback?.weaknesses?.join('; ') || ''),
@@ -679,13 +487,15 @@ function StudentDetailPageContent() {
       '--- Summary Information ---',
       `Student ID,${student.student_id}`,
       `Module,${escapeCSV(moduleData?.name || moduleName)}`,
-      `Overall Progress,${student.progress}%`,
-      `Average Score,${student.avg_score}%`,
-      `Correct Answers,${student.correct_answers}`,
-      `Incorrect Answers,${student.incorrect_answers}`,
-      `Questions Completed,${student.completed_questions}`,
+      `Selected Attempt,${selectedAttempt}`,
+      `Progress,${progress}%`,
+      `Attempt Score,${scoreText}`,
+      `Correct Answers,${current?.correct ?? 0}`,
+      `Partial Credit,${current?.partial ?? 0}`,
+      `Incorrect Answers,${current?.incorrect ?? 0}`,
+      `Questions Completed,${current?.submitted ?? 0}`,
       `Total Questions,${student.total_questions}`,
-      `Total Attempts,${student.total_attempts || 1}`,
+      `Total Attempts,${student.total_attempts}`,
       `Report Generated,${new Date().toLocaleString()}`,
       '',
       '',
@@ -712,11 +522,13 @@ function StudentDetailPageContent() {
     const reportData = {
       student: {
         id: student.student_id,
-        progress: student.progress,
-        averageScore: student.avg_score,
-        questionsCompleted: student.completed_questions,
+        progress,
+        selectedAttempt,
+        attemptScores: student.attempt_scores,
+        averageScore: current?.percentage ?? null,
+        questionsCompleted: current?.submitted ?? 0,
         totalQuestions: student.total_questions,
-        totalAttempts: student.total_attempts || 1,
+        totalAttempts: student.total_attempts,
         lastAccess: student.last_access
       },
       module: {
@@ -725,20 +537,7 @@ function StudentDetailPageContent() {
       },
       questions: studentAnswers.map((questionData, index) => {
         const feedback = getAIFeedback(questionData.answer_id);
-        const questionType = questionData.question_type?.toLowerCase();
-        const isMCQ = questionType === 'mcq' || questionType === 'multiple_choice';
-
-        // Determine result display
-        let resultDisplay;
-        if (questionData.student_answer === null) {
-          resultDisplay = 'Pending';
-        } else if (isMCQ) {
-          resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
-        } else if (feedback?.score !== null && feedback?.score !== undefined) {
-          resultDisplay = `${Math.round(feedback.score)}%`;
-        } else {
-          resultDisplay = questionData.is_correct ? 'Correct' : 'Wrong';
-        }
+        const result = getResultBadge(questionData);
 
         return {
           questionNumber: index + 1,
@@ -746,8 +545,9 @@ function StudentDetailPageContent() {
           questionType: questionData.question_type,
           correctAnswer: questionData.correct_answer,
           studentAnswer: questionData.student_answer,
-          isCorrect: questionData.is_correct,
-          result: resultDisplay,
+          isCorrect: result.percent == null ? null : result.status === 'correct',
+          score: result.percent,
+          result: result.label,
           attempt: questionData.attempt || 1,
           aiFeedback: feedback ? {
             explanation: feedback.explanation,
@@ -908,22 +708,22 @@ function StudentDetailPageContent() {
                         <div className="flex flex-wrap items-center gap-4 mt-3 text-sm">
                           <div className="flex items-center gap-1.5 text-muted-foreground">
                             <BookOpen className="w-4 h-4" />
-                            <span><strong className="text-foreground">{student?.completed_questions || 0}</strong> / {student?.total_questions || 0} Questions</span>
+                            <span><strong className="text-foreground">{current?.submitted || 0}</strong> / {student?.total_questions || 0} Questions</span>
                           </div>
                           <div className="flex items-center gap-1.5 text-muted-foreground">
                             <CheckCircle className="w-4 h-4" />
-                            <span><strong className="text-foreground">{student?.completed_questions > 0 ? Math.round((student.correct_answers / student.completed_questions) * 100) : 0}%</strong> Correct Rate</span>
+                            <span><strong className="text-foreground">{scoreText}</strong> Attempt {selectedAttempt}{current?.pending ? ' · graded work' : ''}</span>
                           </div>
                           <div className="flex items-center gap-1.5 text-muted-foreground">
                             <Activity className="w-4 h-4" />
-                            <span><strong className="text-foreground">{student?.total_attempts || 1}</strong>{moduleData?.max_attempts ? ` / ${moduleData.max_attempts}` : ''} Attempts</span>
+                            <span><strong className="text-foreground">{student?.total_attempts ?? 0}</strong>{moduleData?.max_attempts ? ` / ${moduleData.max_attempts}` : ''} Attempts</span>
                           </div>
                           <div className="flex items-center gap-1.5 text-muted-foreground">
                             <Shield className="w-4 h-4" />
                             <span>
-                              {student?.teacher_graded_count > 0
-                                ? <strong className="text-foreground">{student.teacher_graded_count} Teacher Graded</strong>
-                                : student?.ai_only_count > 0
+                              {current?.teacher > 0
+                                ? <strong className="text-foreground">{current.teacher} Teacher reviewed</strong>
+                                : (current?.graded - current?.teacher) > 0
                                   ? <strong className="text-gray-700 dark:text-muted-foreground">AI Graded</strong>
                                   : <strong className="text-muted-foreground">Pending</strong>
                               }
@@ -986,20 +786,20 @@ function StudentDetailPageContent() {
                           <svg className="w-16 h-16 -rotate-90" viewBox="0 0 64 64">
                             <circle cx="32" cy="32" r="28" fill="none" stroke="currentColor" strokeWidth="6" className="text-muted" />
                             <circle cx="32" cy="32" r="28" fill="none" strokeWidth="6" strokeLinecap="round"
-                              strokeDasharray={`${(student?.avg_score || 0) * 1.759} 175.9`}
+                              strokeDasharray={`${(current?.percentage ?? 0) * 1.759} 175.9`}
                               className="text-foreground"
                               stroke="currentColor"
                             />
                           </svg>
                           <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="text-sm font-bold text-foreground">{student?.avg_score || 0}%</span>
+                            <span className="text-xs font-bold tabular-nums text-foreground">{scoreText}</span>
                           </div>
                         </div>
                         <div className="text-xs text-muted-foreground">
                           <p className="font-semibold text-foreground">
-                            {student?.completed_questions ? 'Average score' : 'No answers yet'}
+                            {current?.percentage == null ? 'No grades yet' : `${current.earned} / ${current.possible} points`}
                           </p>
-                          <p>{student?.progress || 0}% complete</p>
+                          <p>{current?.graded ?? 0} of {current?.submitted ?? 0} graded</p>
                         </div>
                       </div>
                     </CardContent>
@@ -1013,27 +813,18 @@ function StudentDetailPageContent() {
                         <BookOpen className="w-5 h-5 text-muted-foreground" />
                       </div>
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1"><StatusDot status="correct" /> Correct</span>
-                          <span className="font-bold text-foreground">{student?.correct_answers || 0}</span>
-                        </div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1"><StatusDot status="incorrect" /> Incorrect</span>
-                          <span className="font-bold text-foreground">{student?.incorrect_answers || 0}</span>
-                        </div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1"><StatusDot status="unanswered" /> Unanswered</span>
-                          <span className="font-bold text-foreground">{student?.unanswered || 0}</span>
-                        </div>
-                        {/* Mini bar chart */}
-                        <div className="flex h-2 rounded-full overflow-hidden bg-muted mt-1">
-                          {(student?.correct_answers || 0) > 0 && (
-                            <div className="bg-emerald-500 h-full" style={{width: `${(student.correct_answers / student.total_questions) * 100}%`}}></div>
-                          )}
-                          {(student?.incorrect_answers || 0) > 0 && (
-                            <div className="bg-rose-500 h-full" style={{width: `${(student.incorrect_answers / student.total_questions) * 100}%`}}></div>
-                          )}
-                        </div>
+                        {[
+                          ['correct', 'Full credit', current?.correct],
+                          ['partial', 'Partial credit', current?.partial],
+                          ['incorrect', 'No credit', current?.incorrect],
+                          ['pending', 'Pending', current?.pending],
+                          ['unanswered', 'Unanswered', current?.skipped ?? student?.total_questions],
+                        ].map(([status, label, count]) => (
+                          <div key={status} className="flex items-center justify-between text-xs">
+                            <span className="flex items-center gap-1"><StatusDot status={status} /> {label}</span>
+                            <span className="font-bold text-foreground">{count ?? 0}</span>
+                          </div>
+                        ))}
                       </div>
                     </CardContent>
                   </Card>
@@ -1046,7 +837,7 @@ function StudentDetailPageContent() {
                         <Activity className="w-5 h-5 text-muted-foreground" />
                       </div>
                       <div className="flex items-baseline gap-2 mb-2">
-                        <span className="text-3xl font-bold text-card-foreground">{student?.total_attempts || 1}</span>
+                        <span className="text-3xl font-bold text-card-foreground">{student?.total_attempts ?? 0}</span>
                         {moduleData?.max_attempts && (
                           <span className="text-lg text-muted-foreground">/ {moduleData.max_attempts}</span>
                         )}
@@ -1055,15 +846,15 @@ function StudentDetailPageContent() {
                         <>
                           <div className="w-full bg-muted rounded-full h-2 overflow-hidden">
                             <div className="h-full rounded-full bg-foreground"
-                              style={{width: `${Math.min(100, ((student?.total_attempts || 1) / moduleData.max_attempts) * 100)}%`}}
+                              style={{width: `${Math.min(100, ((student?.total_attempts ?? 0) / moduleData.max_attempts) * 100)}%`}}
                             ></div>
                           </div>
                           <p className="text-xs text-muted-foreground mt-1.5">
-                            {(student?.total_attempts || 1) >= moduleData.max_attempts ? 'All used' : `${moduleData.max_attempts - (student?.total_attempts || 1)} remaining`}
+                            {(student?.total_attempts ?? 0) >= moduleData.max_attempts ? 'All used' : `${moduleData.max_attempts - (student?.total_attempts ?? 0)} remaining`}
                           </p>
                         </>
                       ) : (
-                        <p className="text-xs text-muted-foreground">Unlimited attempts</p>
+                        <p className="text-xs text-muted-foreground">Attempt limit unavailable</p>
                       )}
                     </CardContent>
                   </Card>
@@ -1077,16 +868,16 @@ function StudentDetailPageContent() {
                       </div>
                       <div className="space-y-2">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-foreground inline-block"></span> Teacher graded</span>
-                          <span className="font-bold text-foreground">{student?.teacher_graded_count || 0}</span>
+                          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-foreground inline-block"></span> Teacher reviewed</span>
+                          <span className="font-bold text-foreground">{current?.teacher || 0}</span>
                         </div>
                         <div className="flex items-center justify-between text-xs">
                           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-muted-foreground/60 inline-block"></span> AI only</span>
-                          <span className="font-bold text-foreground">{student?.ai_only_count || 0}</span>
+                          <span className="font-bold text-foreground">{(current?.graded - current?.teacher) || 0}</span>
                         </div>
                         <div className="flex items-center justify-between text-xs">
                           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full border border-muted-foreground/50 inline-block"></span> Ungraded</span>
-                          <span className="font-bold text-foreground">{student?.ungraded_count || 0}</span>
+                          <span className="font-bold text-foreground">{current?.pending || 0}</span>
                         </div>
                       </div>
                     </CardContent>
@@ -1106,9 +897,9 @@ function StudentDetailPageContent() {
                       <CardContent>
                         <div className="flex gap-3 overflow-x-auto pb-2">
                           {student.attempt_scores.map((attempt, idx) => {
-                            const prevScore = idx > 0 ? student.attempt_scores[idx - 1].score : null;
-                            const trend = prevScore !== null
-                              ? attempt.score > prevScore ? 'up' : attempt.score < prevScore ? 'down' : 'same'
+                            const prevScore = idx > 0 ? student.attempt_scores[idx - 1].percentage : null;
+                            const trend = prevScore != null && attempt.percentage != null && !attempt.pending && !student.attempt_scores[idx - 1].pending
+                              ? attempt.percentage > prevScore ? 'up' : attempt.percentage < prevScore ? 'down' : 'same'
                               : null;
                             return (
                               <button
@@ -1130,10 +921,11 @@ function StudentDetailPageContent() {
                                   )}
                                 </div>
                                 <div className="text-2xl font-semibold tabular-nums text-foreground">
-                                  {attempt.score}%
+                                  {attempt.percentage == null ? 'Pending' : `${attempt.percentage}%`}
                                 </div>
                                 <div className="text-xs text-muted-foreground mt-1">
-                                  {attempt.answered} questions &middot; {attempt.correct} correct
+                                  {attempt.graded > 0 && `${attempt.earned} / ${attempt.possible} points · `}
+                                  {attempt.graded} of {attempt.submitted} graded
                                 </div>
                               </button>
                             );
@@ -1222,6 +1014,10 @@ function StudentDetailPageContent() {
                   </div>
                 )}
 
+                <div className="mb-3">
+                  <StudentFeedbackPreview moduleId={resolvedModuleId} studentId={studentId}
+                    attempt={selectedAttempt} submitted={current?.submitted} />
+                </div>
                 {/* Attempt Selector Tabs */}
                 {Object.keys(answersByAttempt).length > 1 && (
                   <div className="mb-6 inline-flex rounded-lg border border-border p-1" role="group" aria-label="Choose attempt">
@@ -1489,36 +1285,10 @@ function StudentDetailPageContent() {
                                     <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
                                     View feedback
                                   </summary>
-                                  <div className="space-y-5 px-5 pb-5">
-                                    {teacherGrade && (
-                                      <FeedbackSection title="Teacher's grade">
-                                        <p className="text-base font-semibold tabular-nums">
-                                          {teacherGrade.points_awarded}{feedback?.points_possible ? ` / ${feedback.points_possible}` : ''} points
-                                        </p>
-                                        {teacherGrade.feedback_text && <MathText className="text-sm leading-relaxed whitespace-pre-wrap">{teacherGrade.feedback_text}</MathText>}
-                                      </FeedbackSection>
-                                    )}
-                                    {feedback?.explanation?.trim() && (
-                                      <FeedbackSection title="Feedback">
-                                        <MathText className="text-sm leading-relaxed">{feedback.explanation}</MathText>
-                                      </FeedbackSection>
-                                    )}
-                                    {feedback?.strengths?.length > 0 && (
-                                      <FeedbackSection title="What went well"><FeedbackPoints items={feedback.strengths} /></FeedbackSection>
-                                    )}
-                                    {feedback?.weaknesses?.length > 0 && (
-                                      <FeedbackSection title="Areas to improve"><FeedbackPoints items={feedback.weaknesses} /></FeedbackSection>
-                                    )}
-                                    {feedback?.improvement_hint && (
-                                      <FeedbackSection title="Suggestion">
-                                        <MathText className="text-sm leading-relaxed">{feedback.improvement_hint}</MathText>
-                                      </FeedbackSection>
-                                    )}
-                                    {feedback?.concept_explanation && (
-                                      <FeedbackSection title="Key concept">
-                                        <MathText className="text-sm leading-relaxed">{feedback.concept_explanation}</MathText>
-                                      </FeedbackSection>
-                                    )}
+                                  <div className="px-5 pb-5">
+                                    <FeedbackPanel feedback={teacherGrade?.feedback_text != null
+                                      ? { teacher_grade: teacherGrade, points_possible: feedback.points_possible }
+                                      : feedback} />
                                   </div>
                                 </details>
                               )}

@@ -18,7 +18,7 @@ a time, so no axis may silently imply another.
 
   release   ai_grading_mode / require_teacher_approval — whether a teacher must
             review before anything reaches the student. Applied at generation
-            time in feedback_worker, not here.
+            time, before the result is committed.
 
 Combining the content flags gives the between-attempt conditions:
 
@@ -62,6 +62,14 @@ def get_max_attempts(module) -> int:
     """Attempts allowed for this module, falling back to the platform default."""
     value = _attempts(module).get("max_attempts", DEFAULT_MAX_ATTEMPTS)
     return value if isinstance(value, int) and value >= 1 else DEFAULT_MAX_ATTEMPTS
+
+
+def requires_teacher_review(module, attempt: int) -> bool:
+    """Apply the policy to the answer even for speculative and retry jobs."""
+    return getattr(module, "ai_grading_mode", None) == "manual" or (
+        attempt >= get_max_attempts(module)
+        and bool(_grading(module).get("require_teacher_approval"))
+    )
 
 
 def get_final_attempt_mode(module) -> str:
@@ -112,6 +120,37 @@ def content_policy(module) -> dict:
     }
 
 
+def approve_feedback(feedback):
+    """Record explicit approval on this evaluation, distinct from automatic release."""
+    feedback.feedback_data = {**(feedback.feedback_data or {}), "teacher_approved": True}
+    feedback.released = True
+    feedback.requires_teacher_review = False
+
+
+def approved_final(module, attempt, feedback):
+    # With one attempt, the content selector explicitly governs final results.
+    return (
+        feedback.released and not feedback.requires_teacher_review
+        and feedback.generation_status == "completed"
+        and (feedback.feedback_data or {}).get("teacher_approved") is True
+        and attempt == get_max_attempts(module) and attempt > 1
+    )
+
+
+def teacher_grade_for_answer(db, answer_id):
+    """Use the same grade on individual question, detail and polling responses."""
+    from app.models.teacher_grade import TeacherGrade
+
+    grade = db.query(TeacherGrade).filter(TeacherGrade.answer_id == answer_id).first()
+    if grade is None:
+        return None
+    return {
+        "points_awarded": grade.points_awarded,
+        "feedback_text": grade.feedback_text,
+        "graded_at": grade.graded_at.isoformat() if grade.graded_at else None,
+    }
+
+
 def redact_feedback(item: dict, module, policy=None) -> dict:
     """Strip the layers this module's teacher has turned off, in place.
 
@@ -120,6 +159,18 @@ def redact_feedback(item: dict, module, policy=None) -> dict:
     """
     if policy is None:
         policy = content_policy(module)
+
+    grade = item.get("teacher_grade")
+    if grade:
+        # Keep the original AI evaluation for instructor analytics only.
+        points, maximum = grade.get("points_awarded"), item.get("points_possible")
+        percent = round(100 * points / maximum) if points is not None and maximum else None
+        item.update(points_earned=points, score=percent, correctness_score=percent,
+                    is_correct=points >= maximum if percent is not None else None,
+                    criterion_scores=None)
+        if grade.get("feedback_text") is not None:
+            item.update(explanation="", feedback_text="", improvement_hint=None, strengths=None,
+                        weaknesses=None, concept_explanation=None)
 
     if not policy["score"]:
         for field in SCORE_FIELDS:
@@ -131,6 +182,11 @@ def redact_feedback(item: dict, module, policy=None) -> dict:
 
     if not policy["explanation"]:
         for field in EXPLANATION_FIELDS:
+            # Only the text shown in the review editor is approved. Keep other
+            # AI commentary and score visibility subject to their own settings.
+            if (item.get("teacher_approved") and policy["correct_answer"]
+                    and field in ("explanation", "feedback_text")):
+                continue
             if field in item:
                 item[field] = "" if field in ("explanation", "feedback_text") else None
 

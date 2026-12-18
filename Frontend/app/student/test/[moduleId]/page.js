@@ -849,7 +849,7 @@ const StudentTestPage = memo(function StudentTestPage() {
         console.log(`📊 Submitted ${result.questions_submitted} questions`);
 
         // Store answer_ids for feedback polling
-        if (result.answer_ids && result.answer_ids.length > 0) {
+        if (result.feedback_status !== 'teacher_grading' && result.answer_ids?.length) {
           const storageKey = `feedback_polling_${moduleId}_${currentAttempt}`;
           localStorage.setItem(storageKey, JSON.stringify({
             answerIds: result.answer_ids,

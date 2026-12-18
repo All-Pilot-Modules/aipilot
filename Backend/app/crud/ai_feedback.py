@@ -2,6 +2,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from app.models.ai_feedback import AIFeedback
 from app.models.student_answer import StudentAnswer
+from app.models.module import Module
+from app.models.feedback_job import FeedbackJob
+from app.models.test_submission import TestSubmission
+from app.services.feedback_visibility import requires_teacher_review
 from app.schemas.ai_feedback import AIFeedbackCreate
 from typing import List, Optional
 from uuid import UUID
@@ -113,6 +117,26 @@ def delete_feedback(db: Session, feedback_id: UUID) -> bool:
 
 # ==================== NEW: STATUS TRACKING FUNCTIONS ====================
 
+def _apply_review_policy(db, feedback):
+    # The worker may finish before submit, or run from a legacy job without
+    # final-attempt metadata. Never commit a public draft, even briefly.
+    # Serialize completion with submit-test so either submit reuses the
+    # completed row or completion sees the committed submission.
+    answer = db.get(StudentAnswer, feedback.answer_id, with_for_update=True)
+    if answer and not answer.is_mastery:
+        held = requires_teacher_review(db.get(Module, answer.module_id), answer.attempt)
+        feedback.requires_teacher_review = held
+        speculative = db.query(FeedbackJob.id).filter(
+            FeedbackJob.answer_id == answer.id, FeedbackJob.priority == 3,
+        ).first()
+        submitted = not speculative or db.query(TestSubmission.id).filter(
+            TestSubmission.student_id == answer.student_id,
+            TestSubmission.module_id == answer.module_id,
+            TestSubmission.attempt == answer.attempt,
+        ).first() is not None
+        feedback.released = submitted and not held
+
+
 def create_pending_feedback(
     db: Session,
     answer_id: UUID,
@@ -162,6 +186,7 @@ def create_pending_feedback(
         started_at=datetime.now(timezone.utc)
     )
 
+    _apply_review_policy(db, db_feedback)
     try:
         db.add(db_feedback)
         db.commit()
@@ -277,6 +302,7 @@ def complete_feedback_generation(
         logger.error(f"❌ Feedback not found for answer {answer_id}")
         return None
 
+    _apply_review_policy(db, feedback)
     # Update with generated data
     feedback.content_hash = content_hash
     feedback.generation_status = 'completed'

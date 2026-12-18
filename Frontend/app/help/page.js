@@ -3,7 +3,7 @@ import HelpPageClient from "./HelpPageClient";
 export const metadata = {
   title: "Help Center",
   description:
-    "Find answers to common questions about using Ai Education Pilot, for both students and teachers.",
+    "Learn how to set up a module, choose a grading mode, release feedback and view student results in AI Education Pilot.",
   alternates: { canonical: "/help" },
 };
 

@@ -1,6 +1,8 @@
 from app.services.feedback_visibility import (
     ai_feedback_allowed_for_attempt,
+    approve_feedback, approved_final,
     redact_feedback,
+    teacher_grade_for_answer,
     student_feedback_is_available,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -18,6 +20,8 @@ from app.database import get_db, SessionLocal
 from app.models.ai_feedback import AIFeedback
 from app.models.student_answer import StudentAnswer
 from app.models.feedback_job import FeedbackJob
+from app.models.user import User
+from app.services.grading_access import grading_module
 from app.crud.ai_feedback import (
     get_feedback_by_answer,
     check_and_mark_timeout,
@@ -25,6 +29,7 @@ from app.crud.ai_feedback import (
 )
 from app.services.ai_feedback import AIFeedbackService
 from app.core.auth import (
+    require_roles,
     StudentIdentity,
     get_current_student,
     get_current_student_for_module,
@@ -181,6 +186,8 @@ def get_ai_feedback_by_id(
     module = get_module_by_id(db, str(answer.module_id))
 
     return redact_feedback({
+        "teacher_approved": approved_final(module, answer.attempt, feedback),
+        "teacher_grade": teacher_grade_for_answer(db, feedback.answer_id),
         "id": str(feedback.id),
         "answer_id": str(feedback.answer_id),
         "question_id": str(answer.question_id),
@@ -260,11 +267,15 @@ def get_feedback_status_by_answer(
     )
     if visible:
         from app.crud.module import get_module_by_id
+        module = get_module_by_id(db, str(owning_answer.module_id))
         feedback_payload = redact_feedback({
+            "teacher_approved": approved_final(module, owning_answer.attempt, feedback),
+            "teacher_grade": teacher_grade_for_answer(db, feedback.answer_id),
+            "points_possible": feedback.points_possible,
             "explanation": feedback.feedback_data.get("explanation"),
             "score": feedback.score,
             "is_correct": feedback.is_correct,
-        }, get_module_by_id(db, str(owning_answer.module_id)))
+        }, module)
     else:
         feedback_payload = None
 
@@ -605,18 +616,21 @@ def retry_all_failed_feedback(
 @router.get("/teacher/module/{module_id}/unreleased")
 def get_unreleased_feedback(
     module_id: UUID,
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
     Teacher endpoint: list all AI feedback not yet released to students.
     Used when ai_grading_mode is 'manual'.
     """
+    grading_module(db, module_id, current_user)
     rows = (
         db.query(AIFeedback, StudentAnswer)
         .join(StudentAnswer, AIFeedback.answer_id == StudentAnswer.id)
         .filter(
             StudentAnswer.module_id == module_id,
             AIFeedback.released == False,
+            AIFeedback.requires_teacher_review == True,
             AIFeedback.generation_status == "completed",
         )
         .order_by(AIFeedback.generated_at.desc())
@@ -643,14 +657,29 @@ def get_unreleased_feedback(
     return {"unreleased_count": len(result), "feedback": result}
 
 
+@router.get("/teacher/module/{module_id}/student-preview")
+def preview_student_feedback(
+    module_id: UUID,
+    student_id: str,
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
+    db: Session = Depends(get_db),
+):
+    """Use the student's exact release, answer-key and visibility rules."""
+    from app.api.routes.student import student_feedback_rows
+
+    grading_module(db, module_id, current_user)
+    return student_feedback_rows(module_id, student_id, db)
+
+
 @router.get("/teacher/module/{module_id}/released")
 def get_module_feedback_for_teacher(
     module_id: UUID,
     student_id: str = Query(None, description="Optional: filter to a single student"),
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
-    Teacher endpoint: released AI feedback for a module, keyed by answer_id.
+    Teacher endpoint: released grades and feedback for a module, keyed by answer_id.
     Unlike /api/student/modules/{module_id}/feedback, this isn't scoped to a
     single student's session token — it's for teacher-side views (roster,
     grading, student detail) that need to look up any student's feedback
@@ -659,6 +688,7 @@ def get_module_feedback_for_teacher(
     """
     from app.models.teacher_grade import TeacherGrade
 
+    module = grading_module(db, module_id, current_user)
     query = db.query(AIFeedback, StudentAnswer).join(
         StudentAnswer, AIFeedback.answer_id == StudentAnswer.id
     ).filter(
@@ -699,6 +729,8 @@ def get_module_feedback_for_teacher(
             "generated_at": feedback.generated_at.isoformat() if feedback.generated_at else None,
             "generation_status": feedback.generation_status,
             "released": feedback.released,
+            "teacher_approved": approved_final(module, answer.attempt, feedback),
+            "fallback": bool(data.get("fallback")),
             "teacher_grade": {
                 "points_awarded": teacher_grade.points_awarded,
                 "feedback_text": teacher_grade.feedback_text,
@@ -707,12 +739,45 @@ def get_module_feedback_for_teacher(
             "is_teacher_graded": teacher_grade is not None,
         })
 
+    # A manual grade can exist without any released AI evaluation.
+    missing = teacher_grades_by_answer.keys() - {fb.answer_id for fb, _ in feedback_rows}
+    if missing:
+        from app.models.question import Question
+
+        rows = db.query(StudentAnswer, Question.points).join(
+            Question, StudentAnswer.question_id == Question.id
+        ).outerjoin(AIFeedback, AIFeedback.answer_id == StudentAnswer.id).filter(
+            AIFeedback.id.is_(None),
+            StudentAnswer.id.in_(missing),
+            StudentAnswer.module_id == module_id,
+            StudentAnswer.is_mastery.is_(False),
+        )
+        if student_id:
+            rows = rows.filter(StudentAnswer.student_id == student_id)
+        for answer, possible in rows:
+            grade = teacher_grades_by_answer[answer.id]
+            result.append({
+                "answer_id": str(answer.id),
+                "student_id": answer.student_id,
+                "question_id": str(answer.question_id),
+                "attempt": answer.attempt,
+                "points_possible": possible,
+                "released": True,
+                "is_teacher_graded": True,
+                "teacher_grade": {
+                    "points_awarded": grade.points_awarded,
+                    "feedback_text": grade.feedback_text,
+                    "graded_at": grade.graded_at.isoformat() if grade.graded_at else None,
+                },
+            })
+
     return result
 
 
 @router.post("/teacher/release/{feedback_id}")
 def release_feedback_to_student(
     feedback_id: UUID,
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
@@ -722,8 +787,14 @@ def release_feedback_to_student(
     if not feedback:
         raise HTTPException(status_code=404, detail="Feedback not found")
 
-    feedback.released = True
-    feedback.requires_teacher_review = False
+    answer = db.get(StudentAnswer, feedback.answer_id)
+    if not answer:
+        raise HTTPException(status_code=404, detail="Answer not found")
+    grading_module(db, answer.module_id, current_user)
+    if (not feedback.requires_teacher_review or feedback.generation_status != "completed"
+            or (feedback.feedback_data or {}).get("fallback")):
+        raise HTTPException(status_code=400, detail="No draft ready for review")
+    approve_feedback(feedback)
     db.commit()
 
     return {"success": True, "feedback_id": str(feedback_id), "released": True}
@@ -734,18 +805,21 @@ def release_all_feedback_for_module(
     module_id: UUID,
     student_id: str = Query(None, description="Optionally release for one student only"),
     attempt: int = Query(None, description="Optionally release for one attempt only"),
+    current_user: User = Depends(require_roles(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
     """
     Teacher endpoint: bulk-release all unreleased AI feedback for a module.
     Optionally scoped to a specific student and/or attempt.
     """
+    grading_module(db, module_id, current_user)
     query = (
         db.query(AIFeedback)
         .join(StudentAnswer, AIFeedback.answer_id == StudentAnswer.id)
         .filter(
             StudentAnswer.module_id == module_id,
             AIFeedback.released == False,
+            AIFeedback.requires_teacher_review == True,
             AIFeedback.generation_status == "completed",
         )
     )
@@ -754,10 +828,9 @@ def release_all_feedback_for_module(
     if attempt is not None:
         query = query.filter(StudentAnswer.attempt == attempt)
 
-    rows = query.all()
+    rows = [fb for fb in query.all() if not (fb.feedback_data or {}).get("fallback")]
     for feedback in rows:
-        feedback.released = True
-        feedback.requires_teacher_review = False
+        approve_feedback(feedback)
 
     db.commit()
 

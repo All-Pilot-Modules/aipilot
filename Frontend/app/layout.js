@@ -1,3 +1,4 @@
+import { brand } from "@/lib/brand";
 import { Geist, Geist_Mono, Lora } from "next/font/google";
 import "./globals.css";
 import "katex/dist/katex.min.css";
@@ -92,7 +93,7 @@ const apiOrigin = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000')
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" style={{ "--brand": brand.primary, "--on-brand": brand.onPrimary }} suppressHydrationWarning>
       <head>
         <link rel="preconnect" href={apiOrigin} />
         <script

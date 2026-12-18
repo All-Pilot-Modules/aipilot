@@ -13,7 +13,8 @@ import AnswerComparison from "@/components/student/AnswerComparison";
 import ScoreBreakdown from "@/components/student/ScoreBreakdown";
 import FeedbackPanel, { hasWrittenFeedback } from "@/components/student/FeedbackPanel";
 import { STATUS_STYLES, StatusDot, QuestionStatusBadge } from "@/components/student/QuestionStatus";
-import { feedbackCounts, questionStatus } from "@/lib/feedbackState.mjs";
+import AttemptSummary from "@/components/student/AttemptSummary";
+import { attemptSummary, feedbackCounts, questionStatus } from "@/lib/feedbackState.mjs";
 import {
   BookOpen,
   FileText,
@@ -58,6 +59,14 @@ const ModuleConsentModal = dynamic(() => import('@/components/ModuleConsentModal
   ssr: false
 });
 
+// current_attempt is capped at max_attempts, even after the final submission.
+function latestSubmission(status) {
+  if (status?.submissions?.length) {
+    return Math.max(...status.submissions.map(row => row.attempt));
+  }
+  return status?.all_attempts_done ? status.max_attempts : (status?.current_attempt || 1) - 1;
+}
+
 const StudentModuleContent = memo(function StudentModuleContent() {
   const params = useParams();
   const router = useRouter();
@@ -90,7 +99,6 @@ const StudentModuleContent = memo(function StudentModuleContent() {
   const [questions, setQuestions] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [userProgress, setUserProgress] = useState({});
-  const [feedbackData, setFeedbackData] = useState({});
   const [feedbackByAttempt, setFeedbackByAttempt] = useState({}); // Group feedback by attempt number
   const [selectedAttempt, setSelectedAttempt] = useState(1); // Currently selected attempt to view
   const [submissionStatus, setSubmissionStatus] = useState(null); // Track submission status
@@ -102,7 +110,9 @@ const StudentModuleContent = memo(function StudentModuleContent() {
   const [useSSE, setUseSSE] = useState(true); // Try SSE first, fall back to polling
   const eventSourceRef = useRef(null); // Ref for SSE EventSource connection
   const [answeredQuestions, setAnsweredQuestions] = useState({}); // Track which questions were answered
-  const [hasTeacherGrades, setHasTeacherGrades] = useState(false); // Track if teacher has graded any work
+  const teacherAttempt = Object.keys(feedbackByAttempt).map(Number)
+    .filter(attempt => Object.values(feedbackByAttempt[attempt]).some(row => row.teacher_grade))
+    .sort((a, b) => b - a)[0];
   const [cleaningUp, setCleaningUp] = useState(false); // Track cleanup in progress
   const [regeneratingAll, setRegeneratingAll] = useState(false); // Track regenerate all in progress
   // Consent modal state
@@ -143,58 +153,20 @@ const StudentModuleContent = memo(function StudentModuleContent() {
       .map(([type, count]) => ({ type, count, ...typeConfig[type] }));
   }, [questions]);
 
-  // Memoize feedback score calculations (runs on every render otherwise)
-  const feedbackStats = useMemo(() => {
-    const entries = Object.values(feedbackData);
-    const total = entries.length;
-    if (total === 0) return { correctCount: 0, partialCount: 0, total: 0, percentage: 0 };
+  const feedbackData = useMemo(() => feedbackByAttempt[selectedAttempt] || {}, [feedbackByAttempt, selectedAttempt]);
+  const submission = submissionStatus?.submissions?.find(row => row.attempt === selectedAttempt);
+  const feedbackStats = useMemo(() => attemptSummary(
+    questions, feedbackData, submission?.questions_count ?? submission?.questions_submitted
+  ), [questions, feedbackData, submission]);
 
-    // Match the question cards instead of the model's independent correctness flag.
-    const correctCount = entries.filter(f => questionStatus(f, true) === 'correct').length;
-    const partialCount = entries.filter(f => questionStatus(f, true) === 'partial').length;
-
-    let totalPointsEarned = 0;
-    let totalPointsPossible = 0;
-    for (const f of entries) {
-      if (f.teacher_grade) {
-        totalPointsEarned += f.teacher_grade.points_awarded || 0;
-        totalPointsPossible += f.points_possible || 0;
-      } else {
-        const scoreValue = f.correctness_score ?? f.score ?? 0;
-        const pointsPossible = f.points_possible || 1;
-        const score = scoreValue / 100;
-        totalPointsEarned += score * pointsPossible;
-        totalPointsPossible += pointsPossible;
-      }
-    }
-
-    const percentage = totalPointsPossible > 0
-      ? Math.round((totalPointsEarned / totalPointsPossible) * 100)
-      : 0;
-
-    return {
-      correctCount,
-      partialCount,
-      total,
-      percentage,
-      pointsEarned: Math.round(totalPointsEarned * 10) / 10,
-      pointsPossible: Math.round(totalPointsPossible * 10) / 10,
-    };
-  }, [feedbackData]);
-
-  // Memoize visible attempts for the attempt selector
+  // A submitted final stays selectable while grading or approval is pending.
+  const finalAttempt = submissionStatus?.max_attempts || 2;
+  const finalSubmitted = latestSubmission(submissionStatus) === finalAttempt;
   const visibleAttempts = useMemo(() => {
-    const maxAttempts = submissionStatus?.max_attempts || 2;
-    return Object.keys(feedbackByAttempt)
-      .filter(attemptNum => {
-        const isFinalAttempt = Number(attemptNum) >= maxAttempts;
-        if (isFinalAttempt) {
-          return Object.values(feedbackByAttempt[attemptNum]).some(f => f.teacher_grade || (f.released === true && f.generation_status === 'completed'));
-        }
-        return true;
-      })
-      .sort((a, b) => Number(a) - Number(b));
-  }, [feedbackByAttempt, submissionStatus]);
+    const attempts = new Set(Object.keys(feedbackByAttempt).map(Number));
+    if (finalSubmitted) attempts.add(finalAttempt);
+    return [...attempts].sort((a, b) => a - b);
+  }, [feedbackByAttempt, finalSubmitted, finalAttempt]);
 
   // Check if student has submitted consent for this module
   const checkConsentStatus = useCallback(async (access) => {
@@ -275,20 +247,12 @@ const StudentModuleContent = memo(function StudentModuleContent() {
     return masked + lastTwo;
   };
 
-  // Effect to update feedbackData and answeredQuestions when selectedAttempt or feedbackByAttempt changes
+  // Ignore answers returned after the student switches attempts.
   useEffect(() => {
+    let active = true;
     const currentFeedback = feedbackByAttempt[selectedAttempt] || {};
-    const feedbackCount = Object.keys(currentFeedback).length;
-    console.log(`[useEffect] Updating feedbackData for attempt ${selectedAttempt}: ${feedbackCount} items`);
+    setAnsweredQuestions(Object.fromEntries(Object.keys(currentFeedback).map(id => [id, true])));
 
-    setFeedbackData({ ...currentFeedback });
-
-    // Log the actual feedback IDs for debugging
-    if (feedbackCount > 0) {
-      console.log(`   Question IDs with feedback: ${Object.keys(currentFeedback).join(', ')}`);
-    }
-
-    // Update answered questions for the selected attempt
     const updateAnsweredQuestionsForAttempt = async () => {
       if (!moduleAccess?.studentId) return;
 
@@ -350,7 +314,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
           answeredMap[questionId] = true;
         });
 
-        setAnsweredQuestions(answeredMap);
+        if (active) setAnsweredQuestions(answeredMap);
         console.log(`📝 Attempt ${selectedAttempt}: ${Object.keys(answeredMap).length} questions answered`);
       } catch (err) {
         console.log(`No answers found for attempt ${selectedAttempt}`);
@@ -359,11 +323,12 @@ const StudentModuleContent = memo(function StudentModuleContent() {
         Object.keys(currentFeedback).forEach(questionId => {
           answeredMap[questionId] = true;
         });
-        setAnsweredQuestions(answeredMap);
+        if (active) setAnsweredQuestions(answeredMap);
       }
     };
 
     updateAnsweredQuestionsForAttempt();
+    return () => { active = false; };
   }, [selectedAttempt, feedbackByAttempt, moduleAccess, moduleId]);
 
   const loadFeedbackForAnswers = useCallback(async (access) => {
@@ -459,12 +424,6 @@ const StudentModuleContent = memo(function StudentModuleContent() {
         console.log(`📊 Feedback loaded: ${feedbackDetails} (Total: ${totalFeedback})`);
       }
 
-      // Check if any feedback has teacher grades
-      const hasGrades = Object.values(byAttempt).some(attempt =>
-        Object.values(attempt).some(feedback => feedback.teacher_grade)
-      );
-      setHasTeacherGrades(hasGrades);
-
       // Log when feedback count changes
       const previousCount = lastFeedbackCountRef.current;
       if (previousCount !== totalFeedback) {
@@ -490,14 +449,9 @@ const StudentModuleContent = memo(function StudentModuleContent() {
     const startPollingIfNeeded = async () => {
       if (activeTab !== 'feedback' || !moduleAccess || !submissionStatus) return;
 
-      const currentAttempt = submissionStatus.current_attempt || 1;
-      if (currentAttempt <= 1) return; // no submission yet
-
-      // Already ran setup for this attempt — skip all API calls
-      if (feedbackSetupAttemptRef.current === currentAttempt) return;
-      feedbackSetupAttemptRef.current = currentAttempt;
-
-      console.log(`🔍 Feedback tab setup for attempt ${currentAttempt} (runs once per attempt)`);
+      const submittedAttempt = latestSubmission(submissionStatus);
+      if (!submittedAttempt || feedbackSetupAttemptRef.current === submittedAttempt) return;
+      feedbackSetupAttemptRef.current = submittedAttempt;
 
       // Cleanup stale jobs from previous sessions
       try {
@@ -514,11 +468,11 @@ const StudentModuleContent = memo(function StudentModuleContent() {
       // Check whether generation is still in progress
       try {
         const response = await apiClient.get(
-          `/api/student/modules/${moduleId}/feedback-status?student_id=${encodeURIComponent(moduleAccess.studentId)}&attempt=${currentAttempt - 1}`
+          `/api/student/modules/${moduleId}/feedback-status?student_id=${encodeURIComponent(moduleAccess.studentId)}&attempt=${submittedAttempt}`
         );
         const status = response?.data || response || {};
         setFeedbackStatus(status);
-        if (!status.all_complete) {
+        if (!status.all_complete && !status.waiting_for_teacher) {
           console.log('🚀 Feedback incomplete - starting polling');
           setIsPolling(true);
         } else {
@@ -541,7 +495,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
         if (!cancelled) {
           const status = response?.data || response;
           setFeedbackStatus(status);
-          if (!status.all_complete) setIsPolling(true);
+          if (!status.all_complete && !status.waiting_for_teacher) setIsPolling(true);
         }
       })
       .catch(error => console.warn('Feedback status unavailable:', error.message));
@@ -587,7 +541,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
       }
 
       // If all feedback is complete, stop polling
-      if (status.all_complete) {
+      if (status.all_complete || status.waiting_for_teacher) {
         console.log(`🎉 [${timestamp}] All feedback generated!`);
         setIsPolling(false);
         return true; // All complete
@@ -704,27 +658,14 @@ const StudentModuleContent = memo(function StudentModuleContent() {
         // Load feedback from database - always succeeds, returns empty object on error
         const feedbackMap = await loadFeedbackForAnswers(access).catch(() => ({}));
 
-        // Determine which attempt to show by default
-        // Priority: Use the most recently completed submission (even if feedback is still generating)
-        let attemptToShow = 1;
-
-        if (status && status.current_attempt && status.current_attempt > 1) {
-          // If current_attempt is 2, that means attempt 1 is complete
-          // If current_attempt is 3, that means attempt 2 is complete, etc.
-          attemptToShow = status.current_attempt - 1;
-          console.log(`📍 Using submission status: showing attempt ${attemptToShow} (most recently completed)`);
-        } else if (feedbackMap && Object.keys(feedbackMap).length > 0) {
-          // Fallback: use the highest attempt number that has feedback
-          const attemptNumbers = Object.keys(feedbackMap).map(Number).sort((a, b) => b - a);
-          attemptToShow = attemptNumbers[0];
-          console.log(`📍 Using feedback availability: showing attempt ${attemptToShow}`);
-        }
+        const submittedAttempt = latestSubmission(status);
+        const attemptToShow = submittedAttempt || Math.max(1, ...Object.keys(feedbackMap).map(Number));
 
         setSelectedAttempt(attemptToShow);
 
-        // Set the feedback data for the selected attempt (may be empty if still generating)
+
         const selectedFeedback = feedbackMap[attemptToShow] || {};
-        setFeedbackData(selectedFeedback);
+
 
         console.log(`✅ Showing attempt ${attemptToShow} with ${Object.keys(selectedFeedback).length} feedback items`);
         if (Object.keys(selectedFeedback).length === 0) {
@@ -733,14 +674,11 @@ const StudentModuleContent = memo(function StudentModuleContent() {
 
         // Check if we should start polling (when on feedback tab after submission)
         if (initialTab === 'feedback') {
-          const currentAttempt = status?.current_attempt || 1;
-          console.log(`🔍 Checking if polling needed: currentAttempt=${currentAttempt}, tab=${initialTab}`);
-
-          if (currentAttempt > 1) {
+          if (submittedAttempt) {
             // Check feedback status to see if we need to poll
             try {
               console.log(`📊 Checking feedback completion status...`);
-              const feedbackStatusCheck = await checkFeedbackStatus(access, currentAttempt - 1);
+              const feedbackStatusCheck = await checkFeedbackStatus(access, submittedAttempt);
               if (!feedbackStatusCheck) {
                 // Start polling if not all complete
                 console.log('🚀 ✅ STARTING POLLING - Feedback is incomplete');
@@ -1231,41 +1169,15 @@ const StudentModuleContent = memo(function StudentModuleContent() {
 
       {/* Main Content */}
       <main id="main-content" className="max-w-7xl mx-auto px-4 py-6 sm:px-6 lg:px-8">
-        {/* Teacher Graded Notification Banner */}
-        {hasTeacherGrades && activeTab !== 'feedback' && (
-          <Card className="mb-6 relative overflow-hidden border border-emerald-300 dark:border-emerald-700 shadow-sm">
-            <div className="absolute inset-0  bg-emerald-50   dark:bg-emerald-950/30  "></div>
-
-            <CardContent className="p-5 sm:p-7 relative">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                <div className="flex items-start gap-4 flex-1">
-                  <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl  bg-emerald-600  flex items-center justify-center flex-shrink-0 shadow-sm ring-2 ring-emerald-600/20">
-                    <User className="w-7 h-7 sm:w-8 sm:h-8 text-white" />
-                  </div>
-                  <div className="flex-1">
-                    <h2 className="text-lg sm:text-xl font-bold text-emerald-900 dark:text-emerald-100 mb-2 flex items-center gap-2">
-                      Your Teacher Graded Your Work!
-                      <span className="text-2xl">🎓</span>
-                    </h2>
-                    <p className="text-sm sm:text-base text-emerald-800 dark:text-emerald-200 leading-relaxed">
-                      Your teacher has reviewed and graded your submission. Click below to see your final grade and personalized feedback.
-                    </p>
-                  </div>
-                </div>
-                <Button
-                  onClick={() => {
-                    setActiveTab('feedback');
-                    router.replace(`/student/module/${moduleId}?tab=feedback`, { scroll: false });
-                  }}
-                  size="lg"
-                  className=" bg-emerald-700  hover:bg-emerald-700  text-white font-semibold shadow-sm flex-shrink-0 w-full sm:w-auto ring-2 ring-emerald-600/20"
-                >
-                  <Eye className="w-5 h-5 mr-2" />
-                  View Grade
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+        {teacherAttempt != null && activeTab !== 'feedback' && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-4 text-sm">
+            <span>Teacher feedback is available.</span>
+            <Button variant="outline" onClick={() => {
+              setSelectedAttempt(teacherAttempt);
+              setActiveTab('feedback');
+              router.replace(`/student/module/${moduleId}?tab=feedback`, { scroll: false });
+            }}>View feedback</Button>
+          </div>
         )}
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
@@ -1274,14 +1186,14 @@ const StudentModuleContent = memo(function StudentModuleContent() {
             <TabsList className="flex h-auto w-full justify-start gap-1 overflow-x-auto rounded-none bg-transparent p-0">
               <TabsTrigger
                 value="assignments"
-                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-teal-600 data-[state=active]:bg-teal-50/50 dark:data-[state=active]:bg-teal-950/20 data-[state=active]:text-teal-800 dark:data-[state=active]:text-teal-200 data-[state=active]:shadow-none"
+                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-primary data-[state=active]:bg-tertiary data-[state=active]:text-tertiary-foreground data-[state=active]:shadow-none"
               >
                 <HelpCircle className="w-4 h-4 flex-shrink-0" />
                 <span>Test</span>
               </TabsTrigger>
               <TabsTrigger
                 value="feedback"
-                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-teal-600 data-[state=active]:bg-teal-50/50 dark:data-[state=active]:bg-teal-950/20 data-[state=active]:text-teal-800 dark:data-[state=active]:text-teal-200 data-[state=active]:shadow-none"
+                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-primary data-[state=active]:bg-tertiary data-[state=active]:text-tertiary-foreground data-[state=active]:shadow-none"
               >
                 <Brain className="w-4 h-4 flex-shrink-0" />
                 <span>Feedback</span>
@@ -1293,28 +1205,28 @@ const StudentModuleContent = memo(function StudentModuleContent() {
               </TabsTrigger>
               <TabsTrigger
                 value="chat"
-                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-teal-600 data-[state=active]:bg-teal-50/50 dark:data-[state=active]:bg-teal-950/20 data-[state=active]:text-teal-800 dark:data-[state=active]:text-teal-200 data-[state=active]:shadow-none"
+                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-primary data-[state=active]:bg-tertiary data-[state=active]:text-tertiary-foreground data-[state=active]:shadow-none"
               >
                 <MessageSquare className="w-4 h-4 flex-shrink-0" />
                 <span>Chat</span>
               </TabsTrigger>
               <TabsTrigger
                 value="materials"
-                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-teal-600 data-[state=active]:bg-teal-50/50 dark:data-[state=active]:bg-teal-950/20 data-[state=active]:text-teal-800 dark:data-[state=active]:text-teal-200 data-[state=active]:shadow-none"
+                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-primary data-[state=active]:bg-tertiary data-[state=active]:text-tertiary-foreground data-[state=active]:shadow-none"
               >
                 <FileText className="w-4 h-4 flex-shrink-0" />
                 <span>Materials</span>
               </TabsTrigger>
               <TabsTrigger
                 value="progress"
-                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-teal-600 data-[state=active]:bg-teal-50/50 dark:data-[state=active]:bg-teal-950/20 data-[state=active]:text-teal-800 dark:data-[state=active]:text-teal-200 data-[state=active]:shadow-none"
+                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-primary data-[state=active]:bg-tertiary data-[state=active]:text-tertiary-foreground data-[state=active]:shadow-none"
               >
                 <CheckCircle className="w-4 h-4 flex-shrink-0" />
                 <span>Progress</span>
               </TabsTrigger>
               <TabsTrigger
                 value="survey"
-                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-teal-600 data-[state=active]:bg-teal-50/50 dark:data-[state=active]:bg-teal-950/20 data-[state=active]:text-teal-800 dark:data-[state=active]:text-teal-200 data-[state=active]:shadow-none"
+                className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-none border-b-2 border-transparent px-4 py-3 text-sm font-medium text-muted-foreground shadow-none transition-colors data-[state=active]:border-primary data-[state=active]:bg-tertiary data-[state=active]:text-tertiary-foreground data-[state=active]:shadow-none"
               >
                 <ClipboardList className="w-4 h-4 flex-shrink-0" />
                 <span>Survey</span>
@@ -1386,7 +1298,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
 
                       {moduleData?.instructions && (
                         <div className="bg-teal-50 dark:bg-teal-950/20 p-4 rounded-lg border border-teal-200 dark:border-teal-800">
-                          <h4 className="font-medium text-teal-900 dark:text-teal-100 mb-2">Instructions</h4>
+                          <h4 className="font-medium text-tertiary-foreground mb-2">Instructions</h4>
                           <p className="text-sm text-teal-700 dark:text-teal-300">{moduleData.instructions}</p>
                         </div>
                       )}
@@ -1436,8 +1348,8 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                   className={(() => {
                                     const currentAttempt = submissionStatus?.current_attempt || 1;
                                     return currentAttempt > 1
-                                      ? "bg-teal-700 hover:bg-teal-800 text-white"
-                                      : "bg-teal-700 hover:bg-teal-800 text-white";
+                                      ? "bg-primary hover:bg-primary/90 text-primary-foreground"
+                                      : "bg-primary hover:bg-primary/90 text-primary-foreground";
                                   })()}
                                   size="lg"
                                 >
@@ -1464,7 +1376,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                 <Button
                                   onClick={() => handleStartMastery()}
                                   size="lg"
-                                  className="bg-teal-700 hover:bg-teal-700 text-white"
+                                  className="bg-teal-700 hover:bg-primary text-primary-foreground"
                                 >
                                   <Target className="w-4 h-4 mr-2" />
                                   Start Mastery Practice
@@ -1521,12 +1433,12 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
                       <Target className="w-5 h-5 text-teal-600 dark:text-teal-300" />
-                      <h3 className="font-semibold text-teal-900 dark:text-teal-100">Mastery Learning</h3>
+                      <h3 className="font-semibold text-tertiary-foreground">Mastery Learning</h3>
                     </div>
                     <Button
                       onClick={() => handleStartMastery()}
                       size="sm"
-                      className="bg-teal-700 hover:bg-teal-700 text-white"
+                      className="bg-teal-700 hover:bg-primary text-primary-foreground"
                     >
                       <Target className="w-4 h-4 mr-1" />
                       {masteryState?.progress?.all_mastered ? 'Review' : 'Practice'}
@@ -1552,7 +1464,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                               : 0}%
                           </span>
                         </div>
-                        <div className="w-full h-2 bg-teal-100 dark:bg-teal-900/40 rounded-full overflow-hidden">
+                        <div className="w-full h-2 bg-primary/10 rounded-full overflow-hidden">
                           <div
                             className="h-full bg-teal-500 rounded-full transition-all"
                             style={{
@@ -1615,20 +1527,21 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                   <AllQuestionsLoader totalQuestions={feedbackStatus?.total_questions || 10} />
                 </CardContent>
               </Card>
-            ) : Object.keys(feedbackData).length > 0 ? (
+            ) : Object.keys(feedbackData).length > 0 || (finalSubmitted && selectedAttempt === finalAttempt) ? (
               <>
-                {/* Attempt Selector - Only show attempts that have AI feedback OR teacher grades */}
+                {/* Attempt selector */}
                 {visibleAttempts.length > 1 && (
-                    <div className="flex items-center gap-2 mb-4">
-                      <span className="text-sm font-medium text-gray-700 dark:text-foreground">View Attempt:</span>
-                      <div className="flex gap-2">
+                    <div className="mb-4 flex flex-wrap items-center gap-3" role="group" aria-label="View attempt">
+                      <span className="text-sm font-medium text-gray-700 dark:text-foreground">View Attempt</span>
+                      <div className="flex flex-wrap gap-2">
                         {visibleAttempts.map(attemptNum => (
                           <Button
                             key={attemptNum}
                             onClick={() => setSelectedAttempt(Number(attemptNum))}
                             variant={selectedAttempt === Number(attemptNum) ? "default" : "outline"}
                             size="sm"
-                            className={selectedAttempt === Number(attemptNum) ? "bg-teal-700 hover:bg-teal-700 text-white" : ""}
+                            aria-pressed={selectedAttempt === Number(attemptNum)}
+                            className={selectedAttempt === Number(attemptNum) ? "bg-primary text-primary-foreground hover:bg-primary/90" : ""}
                           >
                             Attempt {attemptNum}
                           </Button>
@@ -1637,144 +1550,21 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                     </div>
                 )}
 
-                {/* Teacher Grades Available Banner */}
-                {(() => {
-                  // Check if there are teacher grades in ANY attempt
-                  const allFeedback = Object.values(feedbackByAttempt).flatMap(attempt => Object.values(attempt));
-                  const hasTeacherGrades = allFeedback.some(f => f.teacher_grade);
-
-                  // Find which attempt has teacher grades
-                  let attemptWithGrades = null;
-                  for (const [attemptNum, attemptFeedback] of Object.entries(feedbackByAttempt)) {
-                    if (Object.values(attemptFeedback).some(f => f.teacher_grade)) {
-                      attemptWithGrades = Number(attemptNum);
-                      break;
-                    }
-                  }
-
-                  // Show banner if teacher grades exist but student is viewing a different attempt
-                  if (hasTeacherGrades && attemptWithGrades && selectedAttempt !== attemptWithGrades) {
-                    return (
-                      <Card className=" bg-emerald-50  dark:bg-emerald-950/20  border border-emerald-300 dark:border-emerald-700 mb-4">
-                        <CardContent className="p-4">
-                          <div className="flex items-center gap-3">
-                            <User className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
-                            <div className="flex-1">
-                              <p className="font-semibold text-emerald-900 dark:text-emerald-100">
-                                Your teacher has graded Attempt {attemptWithGrades}!
-                              </p>
-                              <p className="text-sm text-emerald-700 dark:text-emerald-300">
-                                Switch to Attempt {attemptWithGrades} to see your final grade and teacher&apos;s feedback.
-                              </p>
-                            </div>
-                            <Button
-                              onClick={() => setSelectedAttempt(attemptWithGrades)}
-                              size="sm"
-                              className="bg-emerald-700 hover:bg-emerald-700 text-white"
-                            >
-                              View Attempt {attemptWithGrades}
-                            </Button>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    );
-                  }
-                  return null;
-                })()}
-
-                {/* Check if this is final attempt and has no teacher grade - show waiting message */}
-                {(() => {
-                  const maxAttempts = submissionStatus?.max_attempts || 2;
-                  const isFinalAttempt = selectedAttempt >= maxAttempts;
-                  const hasReleasedResults = Object.values(feedbackData).some(f => f.teacher_grade || (f.released === true && f.generation_status === 'completed'));
-
-                  if (isFinalAttempt && !hasReleasedResults) {
-                    return (
-                      <Card className=" bg-teal-50  dark:bg-teal-950/20  border border-teal-300 dark:border-teal-700">
-                        <CardContent className="p-8 text-center">
-                          <div className="flex flex-col items-center gap-4">
-                            <div className="w-20 h-20 rounded-full bg-teal-100 dark:bg-teal-900/30 flex items-center justify-center">
-                              <User className="w-10 h-10 text-teal-600 dark:text-teal-400" />
-                            </div>
-                            <div>
-                              <h3 className="text-2xl font-bold text-teal-900 dark:text-teal-100 mb-2">
-                                Final attempt results
-                              </h3>
-                              <p className="text-teal-700 dark:text-teal-300 mb-1">
-                                Your final submission is saved. Results appear when released by your teacher or the module’s grading policy.
-                              </p>
-                              <p className="text-sm text-teal-600 dark:text-teal-400 mt-4">
-                                Your teacher will manually grade this attempt. Check back later for feedback.
-                              </p>
-                            </div>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    );
-                  }
-                  return null;
-                })()}
-
-                {/* Summary of released scores */}
-                {(() => {
-                  const maxAttempts = submissionStatus?.max_attempts || 2;
-                  const isFinalAttempt = selectedAttempt >= maxAttempts;
-                  const hasReleasedResults = Object.values(feedbackData).some(f => f.teacher_grade || (f.released === true && f.generation_status === 'completed'));
-
-                  // Final results must be completed and released before display.
-                  if (isFinalAttempt && !hasReleasedResults) {
-                    return null;
-                  }
-
-                  // A withheld or unfinished score must not appear as zero.
-                  const hasScores = Object.values(feedbackData).every(f =>
-                    f.teacher_grade?.points_awarded != null || f.score != null || f.correctness_score != null);
-                  if (!hasScores) return null;
-
-                  return (
-                    <Card className=" bg-teal-50  dark:bg-teal-950/20  border-teal-200 dark:border-teal-800">
-                      <CardContent className="p-6">
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="flex items-center gap-4">
-                            <div className="w-16 h-16 rounded-full bg-teal-600 flex items-center justify-center">
-                              <Brain className="w-8 h-8 text-white" />
-                            </div>
-                            <div>
-                              <h3 className="text-2xl font-bold text-gray-900 dark:text-foreground">
-                                Feedback for Attempt {selectedAttempt}
-                              </h3>
-                              <p className="text-sm text-gray-600 dark:text-muted-foreground mt-1">
-                            {`${feedbackStats.correctCount} of ${feedbackStats.total} full credit · ${feedbackStats.partialCount} partial credit`}
-                          </p>
-                        </div>
+                {feedbackStats.released > 0 ? (
+                  <AttemptSummary attempt={selectedAttempt} stats={feedbackStats} />
+                ) : selectedAttempt === finalAttempt && (
+                  <Card className="border-primary/30 bg-tertiary">
+                    <CardContent className="flex flex-col items-center gap-4 px-5 py-5 text-center sm:p-8">
+                      <div className="flex size-20 items-center justify-center rounded-full bg-primary/10">
+                        <User aria-hidden="true" className="size-10 text-primary" />
                       </div>
-                      <div className="text-right">
-                        <div className="text-4xl font-bold text-teal-600 dark:text-teal-300">
-                          {feedbackStats.percentage}%
-                        </div>
-                        <p className="text-sm text-gray-600 dark:text-muted-foreground">
-                          {feedbackStats.pointsEarned} / {feedbackStats.pointsPossible} pts
-                        </p>
-                        <p className="text-xs text-muted-foreground">Includes partial credit</p>
+                      <div>
+                        <h2 className="mb-2 text-2xl font-bold text-tertiary-foreground">Final attempt results</h2>
+                        <p className="text-tertiary-foreground">Your submission is saved. Results will appear here as they’re released.</p>
                       </div>
-                    </div>
-
-                    {/* Show message for final attempt (teacher grading only, no AI feedback) */}
-                    {selectedAttempt >= (submissionStatus?.max_attempts || 2) && (
-                      <div className="mt-4 p-4 bg-teal-50 dark:bg-teal-950/20 border border-teal-200 dark:border-teal-800 rounded-lg">
-                        <div className="flex items-start gap-3">
-                          <User className="h-5 w-5 text-teal-600 dark:text-teal-300 mt-0.5 flex-shrink-0" />
-                          <div className="flex-1">
-                            <p className="text-sm font-medium text-teal-900 dark:text-teal-100">
-                              Final attempt results
-                            </p>
-                            <p className="text-xs text-teal-700 dark:text-teal-300 mt-1">
-                              These results have been released under your teacher’s grading policy.
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                    </CardContent>
+                  </Card>
+                )}
 
                     {/* Show regenerate all button if there are failed feedback */}
                     {(() => {
@@ -1823,115 +1613,17 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                       );
                     })()}
 
-                    {/* Show retry button if there are incorrect answers and not all attempts done */}
-                    {(() => {
-                      // Check for incorrect answers, prioritizing teacher grades
-                      const hasIncorrect = Object.values(feedbackData).some(f => {
-                        // If teacher graded, it's incorrect if didn't get full points
-                        if (f.teacher_grade) {
-                          return f.teacher_grade.points_awarded < f.points_possible;
-                        }
-                        // Otherwise use AI's is_correct
-                        return !f.is_correct;
-                      });
-                      const allAttemptsDone = submissionStatus?.all_attempts_done || false;
-                      const currentAttempt = submissionStatus?.current_attempt || 1;
-                      const maxAttempts = submissionStatus?.max_attempts || 2;
-                      const attemptKeys = Object.keys(feedbackByAttempt).map(Number);
-                      const latestAttemptWithFeedback = attemptKeys.length > 0 ? Math.max(...attemptKeys) : 0;
-
-                      // Only show button if:
-                      // 1. There are incorrect answers
-                      // 2. Not all attempts are done
-                      // 3. User is viewing the most recent attempt's feedback
-                      if (!hasIncorrect || allAttemptsDone || selectedAttempt !== latestAttemptWithFeedback) {
-                        return null;
-                      }
-
-                      const nextAttemptNumber = currentAttempt;
-
-                      return (
-                        <div className="mt-6 pt-6 border-t border-teal-300 dark:border-teal-700">
-                          <div className="flex flex-wrap items-center justify-between gap-4">
-                            <div>
-                              <p className="font-medium text-gray-900 dark:text-foreground text-lg">
-                                Ready for attempt {nextAttemptNumber}?
-                              </p>
-                              <p className="text-sm text-gray-600 dark:text-muted-foreground">
-                                {isPolling
-                                  ? "Please wait for feedback generation to complete before starting the next attempt"
-                                  : "Review the feedback below, then start fresh with empty answers to improve your score"
-                                }
-                              </p>
-                            </div>
-                            <div className="flex flex-wrap gap-2">
-                              {isTestEnabled && (
-                                <Button
-                                  onClick={() => router.push(`/student/test/${moduleId}`)}
-                                  disabled={isPolling}
-                                  className="bg-teal-700 hover:bg-teal-800 text-white px-6 disabled:opacity-50 disabled:cursor-not-allowed"
-                                  size="lg"
-                                >
-                                  {isPolling ? (
-                                    <>
-                                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                                      Generating feedback...
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Target className="w-4 h-4 mr-2" />
-                                      Start Attempt {nextAttemptNumber}
-                                    </>
-                                  )}
-                                </Button>
-                              )}
-                              {isMasteryEnabled && (
-                                <Button
-                                  onClick={() => handleStartMastery()}
-                                  disabled={isPolling}
-                                  className="bg-teal-700 hover:bg-teal-700 text-white px-6 disabled:opacity-50 disabled:cursor-not-allowed"
-                                  size="lg"
-                                >
-                                  <Target className="w-4 h-4 mr-2" />
-                                  Mastery Practice
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Perfect score celebration */}
-                    {(() => {
-                      // Check if all answers got full points
-                      const allCorrect = Object.values(feedbackData).every(f => {
-                        // If teacher graded, check if got full points
-                        if (f.teacher_grade) {
-                          return f.teacher_grade.points_awarded >= f.points_possible;
-                        }
-                        // Otherwise use AI's is_correct
-                        return f.is_correct;
-                      });
-
-                      if (!allCorrect) return null;
-
-                      return (
-                        <div className="mt-6 pt-6 border-t border-teal-300 dark:border-teal-700">
-                          <div className="text-center">
-                            <div className="text-6xl mb-2">🎉</div>
-                            <p className="text-xl font-bold text-gray-900 dark:text-foreground">Perfect!</p>
-                            <p className="text-sm text-gray-600 dark:text-muted-foreground">
-                              Great job! You got all questions correct on attempt {selectedAttempt}.
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </CardContent>
-                </Card>
-              );
-            })()}
+                {selectedAttempt < finalAttempt && selectedAttempt === latestSubmission(submissionStatus)
+                  && submissionStatus?.can_submit_again && (
+                    <div className="flex flex-wrap gap-3">
+                      {isTestEnabled && <Button variant="outline" disabled={isPolling}
+                        onClick={() => router.push(`/student/test/${moduleId}`)}>
+                        Start Attempt {selectedAttempt + 1}
+                      </Button>}
+                      {isMasteryEnabled && <Button variant="outline" disabled={isPolling}
+                        onClick={handleStartMastery}>Mastery Practice</Button>}
+                    </div>
+                  )}
 
                 {/* Released question results with navigation */}
                 {(() => {
@@ -2044,23 +1736,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                 </p>
                               </div>
                             ) : selectedAttempt >= (submissionStatus?.max_attempts || 2) && !feedback ? (
-                              // Final attempt with no released feedback yet (still generating, or
-                              // gated pending teacher review/release) - show waiting message.
-                              // NOTE: this must key off `!feedback` (released or not), not
-                              // `!feedback.teacher_grade` - a teacher can approve AI feedback
-                              // as-is (releasing it without ever creating a TeacherGrade row),
-                              // and "AI Grading" mode releases automatically with no teacher
-                              // grade at all, so gating on teacher_grade hid already-released
-                              // feedback behind this panel forever.
-                              <div className="bg-teal-50 dark:bg-teal-950/20 border border-teal-200 dark:border-teal-800 rounded-lg p-6 text-center">
-                                <User className="w-12 h-12 text-teal-600 dark:text-teal-400 mx-auto mb-3" />
-                                <p className="text-teal-900 dark:text-teal-100 font-medium">
-                                  Awaiting Teacher Grading
-                                </p>
-                                <p className="text-sm text-teal-700 dark:text-teal-300 mt-1">
-                                  Your teacher will manually grade this attempt. Check back later for feedback.
-                                </p>
-                              </div>
+                              <p className="text-sm text-muted-foreground">Feedback will appear here when released.</p>
                             ) : feedback && (
                               feedback.generation_status === 'completed' ||
                               feedback.explanation ||
@@ -2071,18 +1747,12 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                 ? "grid gap-4 xl:grid-cols-[minmax(0,4fr)_minmax(0,5fr)] xl:items-start"
                                 : "space-y-4"}>
                                 <div className="min-w-0 space-y-4">
-                                  {/* No AI Feedback Message - Only show when teacher graded but no AI feedback */}
-                                  {!feedback.correctness_score && feedback.teacher_grade && (
-                                    <p className="text-sm text-muted-foreground">
-                                      AI feedback was not generated for this question. Your teacher graded your response manually.
-                                    </p>
-                                  )}
                                   <AnswerComparison question={question} feedback={feedback} />
                                 </div>
 
                                 {hasWrittenFeedback(feedback) && (
                                 <FeedbackPanel feedback={feedback}>
-                                {isChatbotEnabled && feedback?.id && feedback.generation_status === 'completed' && !feedback.fallback && feedback.explanation?.trim() && (
+                                {isChatbotEnabled && feedback?.id && feedback.teacher_grade?.feedback_text == null && feedback.generation_status === 'completed' && !feedback.fallback && feedback.explanation?.trim() && (
                                   <Button type="button" variant="outline" className="w-full" disabled={feedbackChat?.feedbackId === feedback.id} onClick={() => {
                                     setFeedbackChat({
                                       id: `${question.id}-${selectedAttempt}-${++feedbackRequestSequence.current}`,
@@ -2181,12 +1851,12 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                   </p>
                   <div className="flex flex-wrap gap-2 justify-center">
                     {isTestEnabled && (
-                      <Button onClick={() => handleStartTest()} className="bg-teal-700 hover:bg-teal-700 text-white">
+                      <Button onClick={() => handleStartTest()} className="bg-teal-700 hover:bg-primary text-primary-foreground">
                         Start Test
                       </Button>
                     )}
                     {isMasteryEnabled && (
-                      <Button onClick={() => handleStartMastery()} className="bg-teal-700 hover:bg-teal-700 text-white">
+                      <Button onClick={() => handleStartMastery()} className="bg-teal-700 hover:bg-primary text-primary-foreground">
                         <Target className="w-4 h-4 mr-2" />
                         Start Mastery Practice
                       </Button>
@@ -2330,70 +2000,8 @@ const StudentModuleContent = memo(function StudentModuleContent() {
 
           {/* Progress Tab */}
           <TabsContent value="progress" className="space-y-6 data-[state=inactive]:hidden" forceMount>
-            {/* Teacher Grades Card - Show if any teacher grades exist */}
-            {(() => {
-              const teacherGradedQuestions = Object.values(feedbackData).filter(f => f.teacher_grade);
-              const hasTeacherGrades = teacherGradedQuestions.length > 0;
-
-              if (!hasTeacherGrades) return null;
-
-              const totalPoints = questions.reduce((sum, q) => sum + (q.points || 0), 0);
-              const earnedPoints = teacherGradedQuestions.reduce((sum, f) => sum + (f.teacher_grade?.points_awarded || 0), 0);
-              const percentage = totalPoints > 0 ? Math.round((earnedPoints / totalPoints) * 100) : 0;
-
-              return (
-                <Card className=" bg-emerald-50  dark:bg-emerald-950/20  border border-emerald-300 dark:border-emerald-700">
-                  <CardHeader>
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-emerald-600 flex items-center justify-center">
-                        <User className="w-5 h-5 text-white" />
-                      </div>
-                      <div>
-                        <CardTitle className="text-emerald-900 dark:text-emerald-100">Teacher&apos;s Final Grade</CardTitle>
-                        <CardDescription className="text-emerald-700 dark:text-emerald-300">
-                          Your teacher has reviewed your work
-                        </CardDescription>
-                      </div>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                      <div className="bg-card dark:bg-background rounded-lg p-3 border border-emerald-200 dark:border-emerald-800">
-                        <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mb-1">Total Score</p>
-                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                          {earnedPoints}/{totalPoints}
-                        </p>
-                      </div>
-                      <div className="bg-card dark:bg-background rounded-lg p-3 border border-emerald-200 dark:border-emerald-800">
-                        <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mb-1">Percentage</p>
-                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                          {percentage}%
-                        </p>
-                      </div>
-                      <div className="bg-card dark:bg-background rounded-lg p-3 border border-emerald-200 dark:border-emerald-800">
-                        <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mb-1">Graded</p>
-                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                          {teacherGradedQuestions.length}/{questions.length}
-                        </p>
-                      </div>
-                      <div className="bg-card dark:bg-background rounded-lg p-3 border border-emerald-200 dark:border-emerald-800">
-                        <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mb-1">Grade</p>
-                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                          {percentage >= 90 ? 'A' : percentage >= 80 ? 'B' : percentage >= 70 ? 'C' : percentage >= 60 ? 'D' : 'F'}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-4 pt-4 border-t border-emerald-200 dark:border-emerald-800">
-                      <p className="text-sm text-emerald-800 dark:text-emerald-200">
-                        View detailed feedback and comments in the <strong>Feedback</strong> tab.
-                      </p>
-                    </div>
-                  </CardContent>
-                </Card>
-              );
-            })()}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-5">
+              {feedbackStats.released > 0 && <AttemptSummary attempt={selectedAttempt} stats={feedbackStats} />}
               {/* Test Progress Card */}
               <Card className="relative overflow-hidden border border-border shadow-sm">
 
@@ -2437,7 +2045,7 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                                 Attempt {submission.attempt}
                               </span>
                               <Badge className="bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300 border-0 text-xs">
-                                {submission.questions_submitted} questions
+                                {submission.questions_count ?? submission.questions_submitted ?? 0} questions
                               </Badge>
                             </div>
                           ))}
@@ -2448,96 +2056,6 @@ const StudentModuleContent = memo(function StudentModuleContent() {
                 </CardContent>
               </Card>
 
-              {/* Feedback Summary Card */}
-              <Card className="relative overflow-hidden border border-border shadow-sm">
-
-                <CardHeader className="pb-3 pt-5">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9  bg-emerald-500  rounded-lg flex items-center justify-center shadow-sm">
-                      <Brain className="w-4 h-4 text-white" />
-                    </div>
-                    <CardTitle className="text-base font-bold text-slate-900 dark:text-foreground">Feedback Summary</CardTitle>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  {Object.keys(feedbackData).length > 0 ? (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="bg-muted/50 rounded-lg p-3 text-center">
-                          <p className="text-xs text-slate-500 dark:text-muted-foreground font-medium mb-1">Total</p>
-                          <p className="text-xl font-bold text-slate-900 dark:text-foreground">{Object.keys(feedbackData).length}</p>
-                        </div>
-                        <div className="bg-green-50 dark:bg-green-900/20 rounded-lg p-3 text-center">
-                          <p className="text-xs text-green-600 dark:text-green-400 font-medium mb-1">Correct</p>
-                          <p className="text-xl font-bold text-green-700 dark:text-green-400">
-                            {Object.values(feedbackData).filter(f => f.teacher_grade ? f.teacher_grade.points_awarded >= f.points_possible : f.is_correct).length}
-                          </p>
-                        </div>
-                        <div className="bg-orange-50 dark:bg-orange-900/20 rounded-lg p-3 text-center">
-                          <p className="text-xs text-orange-600 dark:text-orange-400 font-medium mb-1">Review</p>
-                          <p className="text-xl font-bold text-orange-700 dark:text-orange-400">
-                            {Object.values(feedbackData).filter(f => f.teacher_grade ? f.teacher_grade.points_awarded < f.points_possible : !f.is_correct).length}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="pt-3 border-t border-border ">
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-sm font-medium text-slate-700 dark:text-foreground">Overall Score</span>
-                          <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                            {(() => {
-                              let totalPointsEarned = 0;
-                              let totalPointsPossible = 0;
-                              Object.values(feedbackData).forEach(f => {
-                                if (f.teacher_grade) {
-                                  totalPointsEarned += f.teacher_grade.points_awarded || 0;
-                                  totalPointsPossible += f.points_possible || 0;
-                                } else if (f.correctness_score !== null && f.correctness_score !== undefined) {
-                                  const pointsPossible = f.points_possible || 1;
-                                  const score = f.correctness_score / 100;
-                                  totalPointsEarned += score * pointsPossible;
-                                  totalPointsPossible += pointsPossible;
-                                } else if (f.score !== null && f.score !== undefined) {
-                                  const pointsPossible = f.points_possible || 1;
-                                  const score = f.score / 100;
-                                  totalPointsEarned += score * pointsPossible;
-                                  totalPointsPossible += pointsPossible;
-                                }
-                              });
-                              if (totalPointsPossible === 0) return 0;
-                              return Math.round((totalPointsEarned / totalPointsPossible) * 100);
-                            })()}%
-                          </span>
-                        </div>
-                        <div className="w-full bg-muted rounded-full h-2">
-                          <div
-                            className=" bg-emerald-500  h-2 rounded-full transition-all duration-500"
-                            style={{
-                              width: `${(() => {
-                                let e = 0, t = 0;
-                                Object.values(feedbackData).forEach(f => {
-                                  if (f.teacher_grade) { e += f.teacher_grade.points_awarded || 0; t += f.points_possible || 0; }
-                                  else if (f.correctness_score != null) { const p = f.points_possible || 1; const s = f.correctness_score / 100; e += s * p; t += p; }
-                                  else if (f.score != null) { const p = f.points_possible || 1; const s = f.score / 100; e += s * p; t += p; }
-                                });
-                                return t > 0 ? Math.round((e / t) * 100) : 0;
-                              })()}%`
-                            }}
-                          ></div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="text-center py-6">
-                      <div className="w-12 h-12 bg-muted rounded-xl flex items-center justify-center mx-auto mb-3">
-                        <Brain className="w-6 h-6 text-slate-400" />
-                      </div>
-                      <p className="text-sm text-slate-500 dark:text-muted-foreground">
-                        No feedback yet. Complete the test to receive AI feedback.
-                      </p>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
             </div>
           </TabsContent>
 

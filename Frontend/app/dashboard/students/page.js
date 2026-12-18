@@ -1,5 +1,6 @@
 'use client';
 
+import { teacherAttempts } from "@/lib/feedbackState.mjs";
 import { useAuth } from "@/context/AuthContext";
 import { useSearchParams } from "next/navigation";
 import dynamic from 'next/dynamic';
@@ -116,7 +117,7 @@ const StudentsPageContent = memo(function StudentsPageContent() {
       // Build feedback lookup
       const feedbackByAnswerId = {};
       allFeedback.forEach(feedback => {
-        feedbackByAnswerId[feedback.answer_id] = feedback;
+        feedbackByAnswerId[feedback.answer_id] ??= feedback;
       });
 
       // Extract unique students from answers
@@ -124,7 +125,7 @@ const StudentsPageContent = memo(function StudentsPageContent() {
       if (allModuleAnswers.length > 0) {
         const studentMap = new Map();
         allModuleAnswers.forEach(answer => {
-          if (answer.student_id) {
+          if (answer.student_id && !answer.is_mastery) {
             const studentKey = answer.student_id;
             if (!studentMap.has(studentKey)) {
               studentMap.set(studentKey, {
@@ -146,89 +147,30 @@ const StudentsPageContent = memo(function StudentsPageContent() {
 
       // Calculate performance for each student
       if (realStudents.length > 0 && questions.length > 0 && allModuleAnswers.length > 0) {
-        const isAnswerCorrectForScoring = (answer, question) => {
-          const questionType = (answer.question_type || question?.question_type || '').toLowerCase();
-          const isMCQ = questionType === 'mcq' || questionType === 'multiple_choice';
-          if (isMCQ) {
-            if (typeof answer.answer === 'object' && typeof answer.correct_answer === 'object') {
-              return JSON.stringify(answer.answer) === JSON.stringify(answer.correct_answer);
-            }
-            return answer.answer === answer.correct_answer;
-          }
-          const feedback = feedbackByAnswerId[answer.id];
-          if (feedback?.score !== null && feedback?.score !== undefined) {
-            const scorePercent = feedback.score;
-            const passingThreshold = moduleData?.assignment_config?.passing_score || 60;
-            return scorePercent >= passingThreshold;
-          }
-          if (typeof answer.answer === 'object' && typeof answer.correct_answer === 'object') {
-            return JSON.stringify(answer.answer) === JSON.stringify(answer.correct_answer);
-          }
-          return answer.answer === answer.correct_answer;
-        };
-
         const studentsWithPerformance = realStudents.map(student => {
           const studentAnswers = allModuleAnswers.filter(answer => answer.student_id === student.student_id);
           const totalQuestions = questions.length;
-          const uniqueQuestionIds = new Set(studentAnswers.map(answer => answer.question_id));
-          const answeredQuestions = uniqueQuestionIds.size;
-
-          const correctAnswers = Array.from(uniqueQuestionIds).filter(questionId => {
-            const answersForQuestion = studentAnswers
-              .filter(answer => answer.question_id === questionId)
-              .sort((a, b) => new Date(b.submitted_at) - new Date(a.submitted_at));
-            const mostRecentAnswer = answersForQuestion[0];
-            const question = questions.find(q => q.id === questionId);
-            return isAnswerCorrectForScoring(mostRecentAnswer, question);
-          }).length;
-
-          const attemptSet = new Set(studentAnswers.map(a => a.attempt || 1));
-          const attemptCount = attemptSet.size;
-
-          const studentAnswerIds = studentAnswers.map(a => a.id);
-          const answersWithFeedback = studentAnswerIds.filter(id => feedbackByAnswerId[id]);
-          const answersWithTeacherGrade = answersWithFeedback.filter(id => feedbackByAnswerId[id]?.teacher_grade);
-          let gradeStatus = 'pending';
-          if (answersWithTeacherGrade.length > 0 && answersWithTeacherGrade.length >= answersWithFeedback.length) {
-            gradeStatus = 'all_graded';
-          } else if (answersWithTeacherGrade.length > 0) {
-            gradeStatus = 'partially_graded';
-          } else if (answersWithFeedback.length > 0) {
-            gradeStatus = 'ai_graded';
-          }
-
+          const attempts = teacherAttempts(questions, studentAnswers, feedbackByAnswerId);
+          const latest = attempts.at(-1);
+          const previous = attempts.at(-2);
           let scoreTrend = null;
-          if (attemptCount >= 2) {
-            const attemptNumbers = Array.from(attemptSet).sort((a, b) => a - b);
-            const latestAttemptNum = attemptNumbers[attemptNumbers.length - 1];
-            const prevAttemptNum = attemptNumbers[attemptNumbers.length - 2];
-
-            const computeAttemptScore = (attemptNum) => {
-              const attemptAnswers = studentAnswers.filter(a => (a.attempt || 1) === attemptNum);
-              if (attemptAnswers.length === 0) return 0;
-              const correct = attemptAnswers.filter(a => {
-                const q = questions.find(qq => qq.id === a.question_id);
-                return isAnswerCorrectForScoring(a, q);
-              }).length;
-              return Math.round((correct / attemptAnswers.length) * 100);
-            };
-
-            const latestScore = computeAttemptScore(latestAttemptNum);
-            const prevScore = computeAttemptScore(prevAttemptNum);
-            if (latestScore > prevScore) scoreTrend = 'up';
-            else if (latestScore < prevScore) scoreTrend = 'down';
-            else scoreTrend = 'same';
+          if (previous?.percentage != null && latest?.percentage != null && !previous.pending && !latest.pending) {
+            scoreTrend = latest.percentage > previous.percentage ? 'up'
+              : latest.percentage < previous.percentage ? 'down' : 'same';
           }
+          const gradeStatus = !latest?.graded ? 'pending'
+            : latest.pending ? 'partially_graded'
+            : latest.teacher === latest.graded ? 'all_graded'
+            : latest.teacher ? 'partially_graded' : 'ai_graded';
 
           return {
             ...student,
             total_questions: totalQuestions,
-            completed_questions: answeredQuestions,
-            correct_answers: correctAnswers,
-            incorrect_answers: answeredQuestions - correctAnswers,
-            avg_score: answeredQuestions > 0 ? Math.round((correctAnswers / answeredQuestions) * 100) : 0,
-            progress: Math.min(100, Math.round((answeredQuestions / totalQuestions) * 100)),
-            attempt_count: attemptCount,
+            completed_questions: latest?.submitted ?? 0,
+            graded: latest?.graded ?? 0,
+            avg_score: latest?.percentage ?? null,
+            progress: Math.round(100 * (latest?.submitted ?? 0) / totalQuestions),
+            attempt_count: attempts.length,
             grade_status: gradeStatus,
             score_trend: scoreTrend
           };
@@ -255,7 +197,7 @@ const StudentsPageContent = memo(function StudentsPageContent() {
     } finally {
       setLoadingStudents(false);
     }
-  }, [questions, moduleData?.assignment_config?.passing_score]);
+  }, [questions]);
 
   // Handle SWR errors for module resolution
   useEffect(() => {
@@ -397,7 +339,7 @@ const StudentsPageContent = memo(function StudentsPageContent() {
 
   // A student needs attention when they are failing with little progress, or declining.
   const isAtRisk = (student) =>
-    ((student.avg_score || 0) < thresholds.passingScore && (student.progress || 0) < thresholds.progressWarning)
+    (student.avg_score != null && student.graded === student.completed_questions && student.avg_score < thresholds.passingScore && (student.progress || 0) < thresholds.progressWarning)
     || student.score_trend === 'down';
 
   // Export comprehensive module data as Excel (using backend endpoint)
@@ -545,12 +487,13 @@ const StudentsPageContent = memo(function StudentsPageContent() {
     (Date.now() - new Date(s.last_access).getTime()) / 86400000 <= thresholds.activeDays).length;
   const completedCount = students.filter(s => s.progress === 100).length;
   const inProgressCount = students.filter(s => s.progress > 0 && s.progress < 100).length;
-  const avgScore = students.length ? Math.round(students.reduce((acc, s) => acc + (s.avg_score || 0), 0) / students.length) : null;
+  const scores = students.map(student => student.avg_score).filter(Number.isFinite);
+  const avgScore = scores.length ? Number((scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(2)) : null;
   const atRiskCount = students.filter(isAtRisk).length;
   const columns = [
     { field: 'student_id', label: 'Student' },
     { field: 'progress', label: 'Progress' },
-    { field: 'avg_score', label: 'Avg score' },
+    { field: 'avg_score', label: 'Latest score' },
     { field: 'attempt_count', label: 'Attempts' },
     { field: 'grade_status', label: 'Grading' },
     { field: 'last_access', label: 'Last active' },
@@ -587,7 +530,7 @@ const StudentsPageContent = memo(function StudentsPageContent() {
                 <DropdownMenuContent align="end" className="w-64">
                   <DropdownMenuItem onSelect={exportStudentsComprehensive} className="flex-col items-start gap-0.5">
                     <span className="font-medium">Full module export</span>
-                    <span className="text-xs text-muted-foreground">Excel workbook with all sheets</span>
+                    <span className="text-xs text-muted-foreground">Compare attempts side by side, plus all detail sheets</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={exportFeedbackSpecific} className="flex-col items-start gap-0.5">
                     <span className="font-medium">Feedback report</span>
@@ -684,7 +627,7 @@ const StudentsPageContent = memo(function StudentsPageContent() {
                       <tbody className="divide-y divide-border">
                         {filteredStudents.map((student) => {
                           const progress = student.progress || 0;
-                          const score = student.avg_score || 0;
+                          const score = student.avg_score;
                           const attempts = student.attempt_count || 1;
                           return (
                             <tr
@@ -717,11 +660,11 @@ const StudentsPageContent = memo(function StudentsPageContent() {
                               </td>
                               <td className="px-4 py-3">
                                 <div className="flex items-center gap-1.5">
-                                  <span className={`font-medium tabular-nums ${score < thresholds.passingScore ? 'text-destructive' : ''}`}>{score}%</span>
+                                  <span className={`font-medium tabular-nums ${score != null && score < thresholds.passingScore ? 'text-destructive' : ''}`}>{score == null ? '—' : `${score}%`}</span>
                                   {getTrendIcon(student.score_trend)}
                                 </div>
                                 <div className="text-xs text-muted-foreground">
-                                  {student.correct_answers || 0} of {student.completed_questions || 0} correct
+                                  {student.graded ?? 0} of {student.completed_questions || 0} graded
                                 </div>
                               </td>
                               <td className="px-4 py-3 tabular-nums whitespace-nowrap">

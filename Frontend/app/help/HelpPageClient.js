@@ -1,248 +1,206 @@
 'use client';
 
-import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { HelpCircle, Book, MessageCircle, FileText, ArrowLeft, Users, GraduationCap, BookOpen, Sparkles, BarChart } from "lucide-react";
+import { useState } from 'react';
+import Link from 'next/link';
+import { ChevronDown, Search, X } from 'lucide-react';
+
+const topics = [
+  {
+    id: 'grading',
+    title: 'Grading & feedback',
+    questions: [
+      {
+        title: 'How do I choose who grades the final attempt?',
+        intro: 'Open Settings → Grading & feedback → Learning & final submission. Choose a mode in Step 2, then select Save module settings.',
+        choices: [
+          ['I grade it myself', 'The AI skips the final attempt. In Grading, select a student, enter points and optional feedback, then select Save Grade.'],
+          ['AI drafts; I review and release', 'The draft stays private until you release it. In Grading, choose Approve As-Is or edit the draft and select Release to Student. Even if learning attempts show only correct answers, the final includes the feedback you approve.'],
+          ['AI grades and releases automatically', 'Students see results when grading finishes. Choose what they see in Step 3.'],
+        ],
+      },
+      {
+        title: 'How many attempts should I allow?',
+        intro: 'In Step 1, set Total attempts from 1 to 5. The last attempt is always the final submission. With one attempt, students go straight to the final. With three, they get two learning attempts and one final.',
+      },
+      {
+        title: 'What do students see after a learning attempt?',
+        intro: 'Choose the learning support in Step 1. The Student journey preview shows how your choices affect each attempt.',
+        choices: [
+          ['AI feedback', 'Students get explanations and hints for improving their answers.'],
+          ['Correct answers', 'Students see the saved answer key without AI commentary. With automatic release, the key can appear before scoring finishes.'],
+          ['AI feedback and correct answers', 'Students see both the explanation and the answer key.'],
+          ['Wait until final submission', 'Students can keep working. Results from earlier attempts stay hidden until they submit their final attempt. Any required teacher review still applies.'],
+        ],
+      },
+      {
+        title: 'Can I show correct answers without showing scores?',
+        intro: 'Yes. Choose Correct answers in Step 1, then turn off Show scores and correctness in Step 3. Save changes. Students can compare their work with the answer key without seeing points or correct and incorrect labels.',
+        note: 'The score setting applies to learning attempts and final results, including teacher grades. Leave it on to show scores when they become available.',
+      },
+      {
+        title: 'How do I approve several answers at once?',
+        intro: 'Open Grading and select one student. Check the questions you want to release, or use Select all for every ready draft. Review any edits and choose Release selected. Unchecked drafts stay private.',
+      },
+      {
+        title: 'Can I edit feedback after grading?',
+        intro: 'Choose Edit grade and feedback, change your comment and select Update Grade. The saved points stay in place unless you change them. Students see the teacher grade without the old AI rubric.',
+      },
+      {
+        title: 'Why can’t I select automatic release?',
+        intro: 'Expand Review every attempt in Step 3. Turn off Require teacher release for all AI results, choose AI grades and releases automatically in Step 2, then save. To keep only the final private, choose the draft and review option instead.',
+      },
+    ],
+  },
+  {
+    id: 'modules',
+    title: 'Module setup',
+    questions: [
+      {
+        title: 'How do I create a module and invite students?',
+        intro: 'Create a teacher account or sign in, then open My Modules. Fill out New module and select Create Module. Add questions and reference answers, check the grading settings, then share the module access code with your students.',
+        links: [['Sign up', '/sign-up'], ['My Modules', '/mymodules'], ['Module guide', '/user-manual/modules']],
+      },
+      {
+        title: 'How do I prepare questions for AI grading?',
+        intro: 'In Questions, check the correct options or reference answer and the points for each question. Use the rubric to describe what earns credit and how much each criterion counts.',
+        links: [['Question guide', '/user-manual/questions'], ['Rubric guide', '/user-manual/rubric']],
+      },
+      {
+        title: 'How do I enable extra practice?',
+        intro: 'Open Settings → Attempts & practice. Turn on Mastery learning, review the practice settings and save. Practice is separate from the numbered test attempts.',
+      },
+      {
+        title: 'Why is a student missing from Grading?',
+        intro: 'Grading lists students who submitted their final attempt. A saved draft or a learning attempt won’t appear there. Check the student’s submission history in Students.',
+        links: [['Student guide', '/user-manual/students'], ['Analytics guide', '/user-manual/analytics']],
+      },
+      {
+        title: 'How do I export student answers and grades?',
+        intro: 'Open Students → Export → Full module export. In the Excel workbook, open Full Report to compare the reference answer, student responses, AI feedback and grades across attempts. Filter Student ID to focus on one student.',
+      },
+    ],
+  },
+  {
+    id: 'students',
+    title: 'For students',
+    questions: [
+      {
+        title: 'How do I join a module?',
+        intro: 'Enter your Banner ID and the module access code from your instructor, then select Join Module. If the code doesn’t work, confirm the code and module with your instructor.',
+        links: [['Join a module', '/join']],
+      },
+      {
+        title: 'How do I submit my answers and try again?',
+        intro: 'Open Test and answer the questions. Saved means your draft is stored. Select Submit Attempt to turn it in. If you have another attempt left, return to Test to start it.',
+      },
+      {
+        title: 'Where can I see my grade and feedback?',
+        intro: 'Open Feedback in your module. Select an attempt to see its released results. If your instructor chose to hide scores, you may see comments or an answer key without points.',
+      },
+      {
+        title: 'Why am I still waiting for results?',
+        intro: 'Check that you submitted the attempt. Your instructor may hold earlier results until the final submission, review an AI draft or grade your work manually. If classmates have received results and you’re still waiting, tell your instructor which module and attempt you submitted.',
+      },
+    ],
+  },
+];
+
+const linkStyle = 'font-medium underline underline-offset-4 decoration-foreground/40 hover:decoration-foreground';
 
 export default function HelpPage() {
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
+  const results = topics.map(topic => ({
+    ...topic,
+    questions: topic.questions.filter(({ title, intro, choices, note }) => {
+      const text = [topic.title, title, intro, ...(choices || []).flat(), note].join(' ').toLowerCase();
+      return query.split(/\s+/).every(word => text.includes(word));
+    }),
+  })).filter(topic => topic.questions.length);
+  const count = results.reduce((sum, topic) => sum + topic.questions.length, 0);
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-muted/50 via-blue-50/30 to-purple-50/30 dark:from-background dark:via-blue-950/10 dark:to-purple-950/10">
-      {/* Simple Header */}
-     
+    <main className="mx-auto max-w-5xl px-5 py-10 text-foreground sm:px-8 md:py-16">
+      <div className="flex flex-col gap-6 border-b border-border pb-8 md:flex-row md:items-center md:justify-between">
+        <h1 className="text-4xl font-semibold tracking-tight">Help center</h1>
+        <div role="search" className="flex items-center gap-3 rounded-lg border border-foreground/30 px-3 focus-within:ring-2 focus-within:ring-foreground md:w-96">
+          <Search aria-hidden="true" size={18} className="shrink-0" />
+          <input
+            aria-label="Search help"
+            placeholder="Search help"
+            className="h-12 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Escape') setSearch(''); }}
+          />
+          {search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')} className="-mr-3 grid size-11 place-items-center">
+            <X aria-hidden="true" size={18} />
+          </button>}
+        </div>
+      </div>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        {/* Hero Section */}
-        <div className="text-center mb-16">
-          <div className="inline-flex w-20 h-20 bg-gradient-to-br from-blue-500 to-purple-600 rounded-2xl items-center justify-center mx-auto mb-6 shadow-xl">
-            <HelpCircle className="w-10 h-10 text-white" />
+      <div className="grid gap-8 pt-6 md:grid-cols-[13rem_minmax(0,1fr)] md:gap-12 md:pt-10">
+        <aside className="self-start md:sticky md:top-24">
+          <nav aria-label="Help topics" className="flex flex-wrap gap-x-5 md:flex-col md:items-start">
+            {topics.map(topic => (
+              <a key={topic.id} href={`#${topic.id}`} onClick={() => setSearch('')}
+                className="flex min-h-11 items-center font-medium underline-offset-4 hover:underline">
+                {topic.title}
+              </a>
+            ))}
+          </nav>
+          <div className="mt-6 hidden border-t border-border pt-6 md:block">
+            <Link href="/user-manual" className={linkStyle}>User manual</Link>
           </div>
-          <h1 className="text-4xl md:text-5xl font-bold text-gray-900 dark:text-foreground mb-4">
-            Help Center
-          </h1>
-          <p className="text-xl text-gray-600 dark:text-muted-foreground max-w-2xl mx-auto">
-            Everything you need to know about using AI Education Pilot
+        </aside>
+
+        <div className="min-w-0">
+          <p role="status" className={query ? 'mb-6 text-muted-foreground' : 'sr-only'}>
+            {query && (count ? `${count} matching ${count === 1 ? 'question' : 'questions'}` : 'No questions found. Try “scores”, “attempts” or “join”.')}
           </p>
-        </div>
-
-        {/* Quick Start Guide */}
-        <Card className="mb-12 border-2 border-emerald-200 dark:border-emerald-700 shadow-lg bg-gradient-to-br from-emerald-50/50 to-green-50/30 dark:from-emerald-950/20 dark:to-green-950/10">
-          <CardHeader className="border-b-2 border-emerald-200 dark:border-emerald-700">
-            <CardTitle className="flex items-center gap-2 text-emerald-900 dark:text-emerald-100 text-2xl">
-              <Sparkles className="w-6 h-6" />
-              Quick Start Guide
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pt-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="flex items-start gap-4 p-6 rounded-xl bg-card dark:bg-muted border border-emerald-200 dark:border-emerald-800">
-                <div className="flex-shrink-0 w-10 h-10 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-700 dark:text-emerald-300 font-bold text-lg">
-                  1
-                </div>
-                <div>
-                  <h4 className="font-semibold text-gray-900 dark:text-foreground mb-2 text-lg">Create Your Account</h4>
-                  <p className="text-gray-600 dark:text-muted-foreground">Sign up for free and create your educator or student account</p>
-                </div>
-              </div>
-              <div className="flex items-start gap-4 p-6 rounded-xl bg-card dark:bg-muted border border-emerald-200 dark:border-emerald-800">
-                <div className="flex-shrink-0 w-10 h-10 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-700 dark:text-emerald-300 font-bold text-lg">
-                  2
-                </div>
-                <div>
-                  <h4 className="font-semibold text-gray-900 dark:text-foreground mb-2 text-lg">Create a Module</h4>
-                  <p className="text-gray-600 dark:text-muted-foreground">Set up your first learning module and add questions</p>
-                </div>
-              </div>
-              <div className="flex items-start gap-4 p-6 rounded-xl bg-card dark:bg-muted border border-emerald-200 dark:border-emerald-800">
-                <div className="flex-shrink-0 w-10 h-10 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-700 dark:text-emerald-300 font-bold text-lg">
-                  3
-                </div>
-                <div>
-                  <h4 className="font-semibold text-gray-900 dark:text-foreground mb-2 text-lg">Configure AI Grading</h4>
-                  <p className="text-gray-600 dark:text-muted-foreground">Set up your rubric and AI feedback settings</p>
-                </div>
-              </div>
-              <div className="flex items-start gap-4 p-6 rounded-xl bg-card dark:bg-muted border border-emerald-200 dark:border-emerald-800">
-                <div className="flex-shrink-0 w-10 h-10 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-700 dark:text-emerald-300 font-bold text-lg">
-                  4
-                </div>
-                <div>
-                  <h4 className="font-semibold text-gray-900 dark:text-foreground mb-2 text-lg">Invite Students</h4>
-                  <p className="text-gray-600 dark:text-muted-foreground">Share your module access code with students</p>
-                </div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Main Features */}
-        <div className="mb-12">
-          <h2 className="text-3xl font-bold text-gray-900 dark:text-foreground mb-8 text-center">Main Features</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <Card className="border-2 border-blue-200 dark:border-blue-800 hover:shadow-lg transition-shadow">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-blue-900 dark:text-blue-100">
-                  <Book className="w-5 h-5" />
-                  Modules
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-gray-600 dark:text-muted-foreground">
-                  Create and manage educational modules. Organize courses and track student progress all in one place.
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="border-2 border-purple-200 dark:border-purple-800 hover:shadow-lg transition-shadow">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-purple-900 dark:text-purple-100">
-                  <FileText className="w-5 h-5" />
-                  Questions
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-gray-600 dark:text-muted-foreground">
-                  Create MCQ, short answer, and long answer questions with AI-powered grading and instant feedback.
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="border-2 border-green-200 dark:border-green-800 hover:shadow-lg transition-shadow">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-green-900 dark:text-green-100">
-                  <Users className="w-5 h-5" />
-                  Students
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-gray-600 dark:text-muted-foreground">
-                  Monitor student performance, view submissions, and provide personalized feedback with AI assistance.
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="border-2 border-indigo-200 dark:border-indigo-800 hover:shadow-lg transition-shadow">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-indigo-900 dark:text-indigo-100">
-                  <Sparkles className="w-5 h-5" />
-                  AI Grading
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-gray-600 dark:text-muted-foreground">
-                  Configure AI rubrics with custom criteria, weights, and thresholds for automated grading.
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="border-2 border-orange-200 dark:border-orange-800 hover:shadow-lg transition-shadow">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-orange-900 dark:text-orange-100">
-                  <BarChart className="w-5 h-5" />
-                  Analytics
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-gray-600 dark:text-muted-foreground">
-                  View comprehensive performance metrics and insights across all your modules and students.
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="border-2 border-teal-200 dark:border-teal-800 hover:shadow-lg transition-shadow">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-teal-900 dark:text-teal-100">
-                  <GraduationCap className="w-5 h-5" />
-                  Resources
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-gray-600 dark:text-muted-foreground">
-                  Access learning materials, documentation, and support from our research lab.
-                </p>
-              </CardContent>
-            </Card>
+          <div className="space-y-12">
+            {results.map(topic => (
+              <section key={topic.id} id={topic.id} aria-labelledby={`${topic.id}-title`} className="scroll-mt-24">
+                <h2 id={`${topic.id}-title`} className="mb-3 text-2xl font-semibold tracking-tight">{topic.title}</h2>
+                {topic.questions.map(item => (
+                  <details key={item.title} className="group border-b border-border"
+                    open={!!query || item === topics[0].questions[0]}>
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-5 py-5 text-base font-medium leading-6 hover:underline hover:underline-offset-4 [&::-webkit-details-marker]:hidden">
+                      {item.title}
+                      <ChevronDown aria-hidden="true" className="size-5 shrink-0 group-open:rotate-180" />
+                    </summary>
+                    <div className="max-w-prose space-y-5 pb-6 leading-relaxed text-foreground/80">
+                      <p>{item.intro}</p>
+                      {item.choices && <dl className="space-y-4 border-l-2 border-border pl-5">
+                        {item.choices.map(([name, description]) => (
+                          <div key={name}>
+                            <dt className="font-medium text-foreground">{name}</dt>
+                            <dd>{description}</dd>
+                          </div>
+                        ))}
+                      </dl>}
+                      {item.note && <p>{item.note}</p>}
+                      {item.links && <div className="flex flex-wrap gap-x-6 gap-y-3">
+                        {item.links.map(([label, href]) => <Link key={href} href={href} className={linkStyle}>{label}</Link>)}
+                      </div>}
+                    </div>
+                  </details>
+                ))}
+              </section>
+            ))}
           </div>
+          <footer className="mt-12 flex flex-wrap items-center gap-x-6 gap-y-4">
+            <span>Still need help?</span>
+            <Link href="/contact" className={linkStyle}>Contact support</Link>
+            <Link href="/user-manual" className={`md:hidden ${linkStyle}`}>User manual</Link>
+          </footer>
         </div>
-
-        {/* FAQ Section */}
-        <Card className="mb-12 border-2 border-border ">
-          <CardHeader className="border-b">
-            <CardTitle className="flex items-center gap-2 text-2xl">
-              <HelpCircle className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-              Frequently Asked Questions
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-6 pt-6">
-            <div className="p-5 rounded-lg bg-blue-50 dark:bg-blue-950/20 border-l-4 border-blue-500">
-              <h4 className="font-bold mb-2 text-blue-900 dark:text-blue-100 text-lg">How do I get started?</h4>
-              <p className="text-gray-700 dark:text-foreground">
-                Sign up for a free account, create your first module, add questions, configure AI grading, and share the access code with students.
-              </p>
-            </div>
-            <div className="p-5 rounded-lg bg-green-50 dark:bg-green-950/20 border-l-4 border-green-500">
-              <h4 className="font-bold mb-2 text-green-900 dark:text-green-100 text-lg">How do students join?</h4>
-              <p className="text-gray-700 dark:text-foreground">
-                Students can join using the unique access code provided for each module. They can enter the code at the /join page.
-              </p>
-            </div>
-            <div className="p-5 rounded-lg bg-purple-50 dark:bg-purple-950/20 border-l-4 border-purple-500">
-              <h4 className="font-bold mb-2 text-purple-900 dark:text-purple-100 text-lg">How does AI grading work?</h4>
-              <p className="text-gray-700 dark:text-foreground">
-                Configure your rubric with grading criteria and weights. The AI evaluates answers based on your settings and provides detailed feedback.
-              </p>
-            </div>
-            <div className="p-5 rounded-lg bg-orange-50 dark:bg-orange-950/20 border-l-4 border-orange-500">
-              <h4 className="font-bold mb-2 text-orange-900 dark:text-orange-100 text-lg">Is it really free?</h4>
-              <p className="text-gray-700 dark:text-foreground">
-                Yes! AI Education Pilot is 100% free and open source under the MIT license. You can self-host it or use our hosted version.
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Contact Section */}
-        <Card className="border-2 border-blue-200 dark:border-blue-800 bg-gradient-to-br from-blue-50/50 to-indigo-50/30 dark:from-blue-950/20 dark:to-indigo-950/10">
-          <CardContent className="p-8 text-center">
-            <MessageCircle className="w-16 h-16 mx-auto mb-4 text-blue-600 dark:text-blue-400" />
-            <h3 className="text-2xl font-bold text-gray-900 dark:text-foreground mb-3">Need More Help?</h3>
-            <p className="text-gray-600 dark:text-muted-foreground mb-6 max-w-2xl mx-auto">
-              Visit our research lab for comprehensive documentation and community support.
-            </p>
-            <div className="flex flex-col sm:flex-row gap-4 justify-center">
-              <Button asChild size="lg" className="bg-blue-600 hover:bg-blue-700 text-white">
-                <a href="https://brockportsigai.org" target="_blank" rel="noopener noreferrer">
-                  <BookOpen className="w-5 h-5 mr-2" />
-                  Visit Research Lab
-                </a>
-              </Button>
-              <Button asChild variant="outline" size="lg">
-                <Link href="/contact">
-                  <MessageCircle className="w-5 h-5 mr-2" />
-                  Contact Support
-                </Link>
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      </main>
-
-      {/* Simple Footer */}
-      <footer className="border-t bg-card/50 backdrop-blur-sm mt-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="text-center text-gray-600 dark:text-muted-foreground">
-            <p className="mb-4">AI Education Pilot - Open Source Education Platform</p>
-            <div className="flex justify-center gap-6 text-sm">
-              <Link href="/" className="hover:text-blue-600 dark:hover:text-blue-400">Home</Link>
-              <Link href="/about" className="hover:text-blue-600 dark:hover:text-blue-400">About</Link>
-              <Link href="/privacy" className="hover:text-blue-600 dark:hover:text-blue-400">Privacy</Link>
-              <Link href="/terms" className="hover:text-blue-600 dark:hover:text-blue-400">Terms</Link>
-              <Link href="/contact" className="hover:text-blue-600 dark:hover:text-blue-400">Contact</Link>
-            </div>
-          </div>
-        </div>
-      </footer>
-    </div>
+      </div>
+      <nav aria-label="Site links" className="mt-12 flex flex-wrap gap-x-6 border-t border-border pt-4 text-sm text-muted-foreground">
+        {Object.entries({ Home: '/', About: '/about', Privacy: '/privacy', Terms: '/terms', 'Research lab': 'https://brockportsigai.org' }).map(([label, href]) => (
+          <Link key={href} href={href} className="flex min-h-11 items-center hover:underline">{label}</Link>
+        ))}
+      </nav>
+    </main>
   );
 }

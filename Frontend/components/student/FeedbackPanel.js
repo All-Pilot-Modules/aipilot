@@ -27,10 +27,10 @@ function Points({ items }) {
 
 export default function FeedbackPanel({ feedback, children }) {
   return <aside aria-label="Feedback" className="min-w-0 space-y-6 rounded-lg border border-border p-4 sm:p-6 break-words">
-    {feedback.teacher_grade && <Section title="Teacher's grade">
-      <p className="text-lg font-semibold tabular-nums">
+    {feedback.teacher_grade && <Section title={feedback.teacher_grade.points_awarded == null ? "Teacher feedback" : "Teacher's grade"}>
+      {feedback.teacher_grade.points_awarded != null && <p className="text-lg font-semibold tabular-nums">
         {feedback.teacher_grade.points_awarded} / {feedback.points_possible} points
-      </p>
+      </p>}
       {feedback.teacher_grade.feedback_text && <MathText className="text-[15px] leading-relaxed whitespace-pre-wrap">
         {feedback.teacher_grade.feedback_text}
       </MathText>}
@@ -39,7 +39,7 @@ export default function FeedbackPanel({ feedback, children }) {
       </p>}
     </Section>}
 
-    {feedback.explanation?.trim() && <Section title="Feedback">
+    {feedback.teacher_grade?.feedback_text == null && feedback.explanation?.trim() && <Section title={feedback.teacher_approved ? 'Teacher-approved feedback' : 'Feedback'}>
       <MathText className="text-[15px] leading-relaxed">{feedback.explanation}</MathText>
     </Section>}
 

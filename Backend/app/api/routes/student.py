@@ -1,8 +1,12 @@
 from app.core.latency import event
 from app.services.feedback_visibility import (
     ai_feedback_allowed_for_attempt,
+    approved_final,
     content_policy,
+    get_max_attempts,
+    requires_teacher_review,
     redact_feedback,
+    teacher_grade_for_answer,
     redact_feedback_list,
     student_feedback_is_available,
 )
@@ -493,6 +497,10 @@ def get_module_feedback(
     Get all AI feedback for a student in a module (student-friendly view).
     Uses JOINs to fetch feedback + answers + teacher grades in minimal queries.
     """
+    return student_feedback_rows(module_id, student_id, db)
+
+
+def student_feedback_rows(module_id: UUID, student_id: str, db: Session):
     from app.models.ai_feedback import AIFeedback
     from app.models.student_answer import StudentAnswer
     from app.models.teacher_grade import TeacherGrade
@@ -550,6 +558,7 @@ def get_module_feedback(
         data = feedback.feedback_data or {}
 
         student_feedback.append({
+            "teacher_approved": approved_final(module, answer.attempt, feedback),
             "id": str(feedback.id),
             "answer_id": str(feedback.answer_id),
             "question_id": str(answer.question_id),
@@ -702,6 +711,8 @@ def get_question_feedback(
     data = feedback.feedback_data or {}
     module = get_module_by_id(db, str(answer.module_id))
     return redact_feedback({
+        "teacher_approved": approved_final(module, answer.attempt, feedback),
+        "teacher_grade": teacher_grade_for_answer(db, feedback.answer_id),
         "id": str(feedback.id),
         "answer_id": str(feedback.answer_id),
         "question_id": str(answer.question_id),
@@ -910,6 +921,7 @@ def _maybe_queue_speculative_job(db: Session, answer_id, answer_data: StudentAns
             module_id=str(answer_data.module_id),
             attempt=answer_data.attempt,
             priority=3,
+            is_final_attempt=answer_data.attempt >= get_max_attempts(module),
             content_hash=content_hash,
         )
         logger.info(f"[speculative] Queued background grading for answer {answer_id}")
@@ -980,7 +992,7 @@ async def submit_test(
         StudentAnswer.module_id == module_id,
         StudentAnswer.attempt == attempt,
         StudentAnswer.is_mastery == False
-    ).all()
+    ).with_for_update().all()
 
     if not answers:
         raise HTTPException(
@@ -1054,13 +1066,7 @@ async def submit_test(
         ).all()
     }
 
-    require_teacher_approval = bool(
-        (module.ai_config or {}).get("grading", {}).get("require_teacher_approval", False)
-    )
-    needs_review_gate = (
-        ai_grading_mode == "manual"
-        or (ai_grading_mode == "auto" and is_final and require_teacher_approval)
-    )
+    needs_review_gate = requires_teacher_review(module, attempt)
 
     answers_needing_new_job = []
     reused_count = 0
@@ -1074,9 +1080,8 @@ async def submit_test(
         if fb and fb.generation_status == "completed" and not is_fallback and fb.content_hash == current_hash:
             # Unchanged since it was graded (possibly in the background) — reuse instantly.
             reused_count += 1
-            if needs_review_gate:
-                fb.released = False
-                fb.requires_teacher_review = True
+            fb.released = not needs_review_gate
+            fb.requires_teacher_review = needs_review_gate
             continue
 
         in_flight = in_flight_jobs.get(answer.id)
@@ -1084,6 +1089,7 @@ async def submit_test(
             # Same content is already being graded in the background — jump the
             # queue instead of duplicating the work with a second job.
             in_flight.priority = 1
+            in_flight.is_final_attempt = is_final
             bumped_count += 1
             continue
 
@@ -1261,6 +1267,14 @@ def get_feedback_status(
     feedback_by_answer = {fb.answer_id: fb for fb in all_feedback}
 
     module = db.query(Module).filter(Module.id == module_id).first()
+    manual_final = not ai_feedback_allowed_for_attempt(module, attempt)
+    graded = set()
+    if manual_final:
+        from app.models.teacher_grade import TeacherGrade
+        graded = {row.answer_id for row in db.query(TeacherGrade.answer_id).filter(
+            TeacherGrade.answer_id.in_(answer_ids)
+        )}
+
     immediate = {item["answer_id"] for item in immediate_answer_keys(db, module, student_id, attempt)}
 
     # Batch-fetch ALL jobs in one query
@@ -1275,13 +1289,15 @@ def get_feedback_status(
     feedback_status = []
     ready_count = failed_count = retrying_count = queued_count = 0
     for answer in answers:
-        if str(answer.id) in immediate:
-            # Student delivery is complete even while teacher-side AI work runs.
-            ready_count += 1
+        if manual_final or str(answer.id) in immediate:
+            # Manual finals never enqueue AI recovery jobs.
+            ready = not manual_final or answer.id in graded
+            ready_count += int(ready)
             feedback_status.append({
                 "question_id": str(answer.question_id), "answer_id": str(answer.id),
-                "has_feedback": True, "is_completed": True, "is_fallback": False,
-                "generation_status": "completed", "answer_key_only": True,
+                "has_feedback": ready, "is_completed": ready, "is_fallback": False,
+                "generation_status": "completed" if ready else "teacher_grading",
+                "answer_key_only": not manual_final,
                 "job_status": None, "feedback_id": None,
                 "is_retrying": False, "is_failed": False, "retry_count": 0,
                 "max_retries": None, "error_category": None,
@@ -1305,6 +1321,7 @@ def get_feedback_status(
             job = create_feedback_job(
                 db=db, answer_id=answer.id, student_id=student_id,
                 module_id=str(module_id), attempt=attempt, priority=1,
+                is_final_attempt=attempt >= get_max_attempts(module),
             )
             has_active_job = bool(job and job.status in ACTIVE_JOB_STATUSES)
             queued_count += int(has_active_job)
@@ -1345,6 +1362,7 @@ def get_feedback_status(
         "feedback_pending": total - finished,
         "progress_percentage": int((ready_count / total) * 100) if total else 0,
         "all_complete": finished == total,
+        "waiting_for_teacher": manual_final and ready_count < total,
         "auto_retried": queued_count,
         "questions": feedback_status,
     }

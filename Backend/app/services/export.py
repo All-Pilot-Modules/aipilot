@@ -2,12 +2,14 @@
 Module Export Service
 Exports comprehensive module data to Excel format
 """
-import pandas as pd
-from io import BytesIO
-from sqlalchemy.orm import Session
-from uuid import UUID
-from typing import Dict, Any, List
+from collections import defaultdict
 from datetime import datetime
+from io import BytesIO
+from typing import Any, Dict, List
+from uuid import UUID
+
+from sqlalchemy.orm import Session
+from xlsxwriter import Workbook
 
 from app.models.module import Module
 from app.models.question import Question
@@ -15,12 +17,38 @@ from app.models.student_answer import StudentAnswer
 from app.models.ai_feedback import AIFeedback
 from app.models.student_enrollment import StudentEnrollment
 from app.models.survey_response import SurveyResponse
-from app.models.user import User
+from app.models.teacher_grade import TeacherGrade
+from app.services.answer_key_visibility import answer_key_entries
+from app.services.feedback_visibility import get_max_attempts
+
+
+def _answer_text(value):
+    """Decode both the student test payload and older stored answers."""
+    if isinstance(value, dict):
+        for key in ('selected_option_id', 'selected_option', 'selected_options',
+                    'text_response', 'text', 'answer_text', 'selected_text'):
+            if key in value:
+                text = _answer_text(value[key])
+                if text.strip():
+                    return text
+        for key in ('blanks', 'sub_answers'):
+            if key in value:
+                parts = value[key]
+                if isinstance(parts, list):
+                    parts = dict(enumerate(parts, 1))
+                return _answer_text(parts)
+        return '\n'.join(f'{key}: {text}' for key, part in value.items()
+                         if (text := _answer_text(part)).strip())
+    if isinstance(value, list):
+        return ', '.join(_answer_text(item) for item in value)
+    return '' if value is None or not str(value).strip() else str(value)
+
+
+# Treat user-entered content as literal text, even when it starts with "=".
+EXCEL_OPTIONS = {'strings_to_formulas': False, 'strings_to_urls': False}
 
 
 class ModuleExportService:
-    """Service for exporting module data to Excel with multiple sheets"""
-
     def export_module_to_excel(self, db: Session, module_id: UUID) -> BytesIO:
         """
         Export all module data to Excel with multiple sheets
@@ -37,53 +65,104 @@ class ModuleExportService:
         if not module:
             raise ValueError(f"Module with ID {module_id} not found")
 
-        questions = self._fetch_questions(db, module_id)
+        questions = db.query(Question).filter(Question.module_id == module_id).order_by(
+            Question.question_order, Question.generated_at, Question.id
+        ).all()
+        grades = {str(key): points for key, points in db.query(
+            TeacherGrade.answer_id, TeacherGrade.points_awarded
+        ).filter(TeacherGrade.module_id == module_id)}
         enrollments = self._fetch_enrollments(db, module_id)
-        answers_attempt1, answers_attempt2 = self._fetch_answers(db, module_id)
+        answers = self._fetch_answers(db, module_id)
         feedback = self._fetch_feedback(db, module_id)
         surveys = self._fetch_surveys(db, module_id)
-        performance = self._calculate_performance(db, module_id)
+        performance = self._calculate_performance(answers, feedback, len(questions))
 
-        # Create Excel file in memory
         output = BytesIO()
-
-        with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-            # Sheet 1: Module Overview
-            self._write_module_overview(writer, module, questions, enrollments, answers_attempt1, answers_attempt2)
-
-            # Sheet 2: Questions
-            if questions:
-                self._write_questions(writer, questions)
-
-            # Sheet 3: Student Enrollments
-            if enrollments:
-                self._write_enrollments(writer, enrollments)
-
-            # Sheet 4 & 5: Student Answers (Attempt 1 & 2)
-            if answers_attempt1:
-                self._write_answers(writer, answers_attempt1, "Answers - Attempt 1")
-            if answers_attempt2:
-                self._write_answers(writer, answers_attempt2, "Answers - Attempt 2")
-
-            # Sheet 6: AI Feedback
-            if feedback:
-                self._write_feedback(writer, feedback)
-
-            # Sheet 7: Performance Summary
-            if performance:
-                self._write_performance(writer, performance)
-
-            # Sheet 8: Survey Responses
-            if surveys:
-                self._write_surveys(writer, surveys)
+        with Workbook(output, EXCEL_OPTIONS) as book:
+            self._write_module_overview(book, module, questions, enrollments, answers)
+            self._write_full_report(book, module, questions, enrollments, answers, feedback, grades)
+            self._write_sheet(book, 'Performance Summary', performance)
+            for attempt, rows in sorted(answers.items()):
+                self._write_sheet(book, f'Answers - Attempt {attempt}', rows)
+            self._write_sheet(book, 'Questions', self._question_rows(questions))
+            self._write_sheet(book, 'Student Enrollments', enrollments)
+            self._write_sheet(book, 'AI Feedback', feedback)
+            self._write_sheet(book, 'Survey Responses', surveys)
 
         output.seek(0)
         return output
 
-    def _fetch_questions(self, db: Session, module_id: UUID) -> List[Dict[str, Any]]:
-        """Fetch all questions for the module"""
-        questions = db.query(Question).filter(Question.module_id == module_id).all()
+    def _write_full_report(self, book, module, questions, enrollments, answers, feedback, grades):
+        """One visible row per student and question, with attempts side by side."""
+        sheet = book.add_worksheet('Full Report')
+        count = max(get_max_attempts(module), max(answers, default=0))
+        fields = ['Student Answer', 'AI Feedback', 'AI Grade', 'Teacher Grade']
+        labels = ['Student ID', 'Question Text', 'Reference Answer'] + fields * count
+        widths = [17, 34, 29] + [27, 36, 13, 16] * count
+        group = book.add_format({'bold': True, 'align': 'center', 'valign': 'vcenter', 'bottom': 1})
+        heading = book.add_format({'bold': True, 'valign': 'vcenter', 'text_wrap': True, 'bottom': 1})
+        cell = book.add_format({'valign': 'top', 'text_wrap': True})
+        percent = book.add_format({'valign': 'top', 'align': 'center', 'num_format': '0%'})
+        points_formats = {}
+        sheet.merge_range(0, 0, 0, 2, 'Student and question', group)
+        for n in range(count):
+            start = 3 + n * len(fields)
+            sheet.merge_range(0, start, 0, start + len(fields) - 1, f'Attempt {n + 1}', group)
+        for i, (label, width) in enumerate(zip(labels, widths)):
+            sheet.set_column(i, i, width)
+            sheet.write_string(1, i, label, heading)
+        sheet.set_row(0, 24)
+        sheet.set_row(1, 32)
+        sheet.freeze_panes(2, 2)
+        sheet.set_landscape()
+        sheet.set_paper(8)  # A3
+        sheet.fit_to_pages(1, 0)
+        sheet.repeat_rows(0, 1)
 
+        by_answer = {item['Answer ID']: item for item in feedback}
+        by_student = defaultdict(dict)
+        for n, rows in answers.items():
+            for row in rows:
+                by_student[row['Student ID']][row['Question ID'], n] = row
+        students = set(by_student).union(item['Student ID'] for item in enrollments)
+        references = {}
+        for q in questions:
+            entries = answer_key_entries(q)
+            references[q.id] = '\n'.join(
+                f"{entry['label']}: {entry['text']}" if q.type in ('multi_part', 'fill_blank')
+                else entry['text'] for entry in entries
+            ) or q.correct_answer or ''
+
+        index = 1
+        for student in sorted(students):
+            for q in questions:
+                index += 1
+                sheet.write_string(index, 0, str(student), cell)
+                sheet.write_string(index, 1, q.text, cell)
+                sheet.write_string(index, 2, references[q.id], cell)
+                for n in range(1, count + 1):
+                    col = 3 + (n - 1) * len(fields)
+                    answer = by_student[student].get((str(q.id), n))
+                    if not answer:
+                        sheet.write_string(index, col, 'Not attempted', cell)
+                        continue
+                    sheet.write_string(index, col, answer['Student Answer'], cell)
+                    ai = by_answer.get(answer['Answer ID'])
+                    if ai:
+                        sheet.write_string(index, col + 1, _answer_text(ai['Feedback']), cell)
+                        if ai['Score'] != '':
+                            sheet.write_number(index, col + 2, ai['Score'] / 100, percent)
+                    points = grades.get(answer['Answer ID'])
+                    if points is not None:
+                        if q.points not in points_formats:
+                            points_formats[q.points] = book.add_format({
+                                'valign': 'top', 'align': 'center', 'num_format': f'General" / {q.points:g}"',
+                            })
+                        sheet.write_number(index, col + 3, points, points_formats[q.points])
+        if index > 1:
+            sheet.autofilter(1, 0, index, len(labels) - 1)
+
+    def _question_rows(self, questions):
         result = []
         for q in questions:
             data = {
@@ -98,8 +177,8 @@ class ModuleExportService:
             }
 
             # Add MCQ specific fields
-            if q.type == 'mcq' and q.options:
-                data['Correct Answer'] = q.correct_option_id or ''
+            if q.type in ('mcq', 'mcq_multiple') and isinstance(q.options, dict):
+                data['Correct Answer'] = q.correct_option_id or (q.extended_config or {}).get('correct_option_ids') or q.correct_answer or ''
                 for key, value in q.options.items():
                     data[f'Option {key}'] = value
             else:
@@ -126,39 +205,25 @@ class ModuleExportService:
 
         return result
 
-    def _fetch_answers(self, db: Session, module_id: UUID) -> tuple:
-        """Fetch all student answers, separated by attempt"""
+    def _fetch_answers(self, db: Session, module_id: UUID) -> Dict[int, list]:
         answers = db.query(StudentAnswer, Question.text, Question.type).join(
             Question, StudentAnswer.question_id == Question.id
-        ).filter(StudentAnswer.module_id == module_id).all()
+        ).filter(StudentAnswer.module_id == module_id).order_by(
+            StudentAnswer.student_id, Question.question_order, Question.id
+        ).all()
 
-        attempt1 = []
-        attempt2 = []
-
+        attempts = defaultdict(list)
         for answer, question_text, question_type in answers:
-            # Format the answer based on type
-            if isinstance(answer.answer, dict):
-                # MCQ answer
-                student_answer = answer.answer.get('selected_option', '') if answer.answer else ''
-            else:
-                student_answer = str(answer.answer) if answer.answer else ''
-
-            data = {
-                'Answer ID': str(answer.id),
+            attempts[answer.attempt].append({
                 'Student ID': answer.student_id,
-                'Question ID': str(answer.question_id),
                 'Question Text': question_text,
+                'Student Answer': _answer_text(answer.answer) or 'No response',
                 'Question Type': question_type,
-                'Student Answer': student_answer,
-                'Submitted At': answer.submitted_at.strftime('%Y-%m-%d %H:%M:%S') if answer.submitted_at else ''
-            }
-
-            if answer.attempt == 1:
-                attempt1.append(data)
-            else:
-                attempt2.append(data)
-
-        return attempt1, attempt2
+                'Submitted At': answer.submitted_at.strftime('%Y-%m-%d %H:%M:%S') if answer.submitted_at else '',
+                'Question ID': str(answer.question_id),
+                'Answer ID': str(answer.id),
+            })
+        return attempts
 
     def _fetch_feedback(self, db: Session, module_id: UUID) -> List[Dict[str, Any]]:
         """Fetch all AI feedback"""
@@ -182,7 +247,7 @@ class ModuleExportService:
                 'Feedback ID': str(fb.id),
                 'Answer ID': str(fb.answer_id),
                 'Student ID': student_id,
-                'Is Correct': 'Yes' if fb.is_correct else 'No',
+                'Is Correct': 'Yes' if fb.is_correct else 'No' if fb.is_correct is not None else 'Pending',
                 'Score': fb.score if fb.score is not None else '',
                 'Feedback': feedback_text,
                 'Strengths': strengths,
@@ -214,160 +279,85 @@ class ModuleExportService:
 
         return result
 
-    def _calculate_performance(self, db: Session, module_id: UUID) -> List[Dict[str, Any]]:
-        """Calculate student performance summary"""
-        # Get all questions count
-        total_questions = db.query(Question).filter(Question.module_id == module_id).count()
-
-        # Get all answers with feedback
-        answers = db.query(
-            StudentAnswer.student_id,
-            StudentAnswer.attempt,
-            AIFeedback.is_correct,
-            AIFeedback.score
-        ).outerjoin(
-            AIFeedback, StudentAnswer.id == AIFeedback.answer_id
-        ).filter(
-            StudentAnswer.module_id == module_id
-        ).all()
-
-        # Aggregate by student
-        student_stats = {}
-        for student_id, attempt, is_correct, score in answers:
-            if student_id not in student_stats:
-                student_stats[student_id] = {
-                    'attempt1_answered': 0,
-                    'attempt1_correct': 0,
-                    'attempt1_scores': [],
-                    'attempt2_answered': 0,
-                    'attempt2_correct': 0,
-                    'attempt2_scores': []
-                }
-
-            if attempt == 1:
-                student_stats[student_id]['attempt1_answered'] += 1
-                if is_correct:
-                    student_stats[student_id]['attempt1_correct'] += 1
-                if score is not None:
-                    student_stats[student_id]['attempt1_scores'].append(score)
-            else:
-                student_stats[student_id]['attempt2_answered'] += 1
-                if is_correct:
-                    student_stats[student_id]['attempt2_correct'] += 1
-                if score is not None:
-                    student_stats[student_id]['attempt2_scores'].append(score)
+    def _calculate_performance(self, answers, feedback, total_questions):
+        grades = {row['Answer ID']: row for row in feedback}
+        students = defaultdict(lambda: defaultdict(list))
+        for attempt, rows in answers.items():
+            for row in rows:
+                students[row['Student ID']][attempt].append(grades.get(row['Answer ID'], {}))
 
         result = []
-        for student_id, stats in student_stats.items():
-            avg_score_a1 = sum(stats['attempt1_scores']) / len(stats['attempt1_scores']) if stats['attempt1_scores'] else 0
-            avg_score_a2 = sum(stats['attempt2_scores']) / len(stats['attempt2_scores']) if stats['attempt2_scores'] else 0
-
-            result.append({
-                'Student ID': student_id,
-                'Total Questions': total_questions,
-                'Answered (Attempt 1)': stats['attempt1_answered'],
-                'Correct (Attempt 1)': stats['attempt1_correct'],
-                'Avg Score (Attempt 1)': round(avg_score_a1, 2),
-                'Answered (Attempt 2)': stats['attempt2_answered'],
-                'Correct (Attempt 2)': stats['attempt2_correct'],
-                'Avg Score (Attempt 2)': round(avg_score_a2, 2),
-                'Improvement': round(avg_score_a2 - avg_score_a1, 2) if avg_score_a1 and avg_score_a2 else 0,
-                'Completion %': round((stats['attempt1_answered'] / total_questions * 100) if total_questions > 0 else 0, 2)
-            })
-
+        for student, attempts in sorted(students.items()):
+            row = {'Student ID': student, 'Total Questions': total_questions}
+            averages = {}
+            for n in sorted({1, 2, *answers}):
+                items = attempts.get(n, [])
+                scores = [g['Score'] for g in items if g.get('Score') not in (None, '')]
+                if scores:
+                    averages[n] = sum(scores) / len(scores)
+                row[f'Answered (Attempt {n})'] = len(items)
+                row[f'Correct (Attempt {n})'] = sum(g.get('Is Correct') == 'Yes' for g in items)
+                row[f'Avg Score (Attempt {n})'] = round(averages[n], 2) if scores else None
+            row['Improvement'] = round(averages[2] - averages[1], 2) if 1 in averages and 2 in averages else None
+            row['Completion %'] = round(len(attempts.get(1, [])) * 100 / total_questions, 2) if total_questions else 0
+            result.append(row)
         return result
 
-    def _write_module_overview(self, writer, module, questions, enrollments, answers_a1, answers_a2):
-        """Write module overview sheet"""
-        overview_data = {
-            'Field': [
-                'Module Name',
-                'Description',
-                'Access Code',
-                'Created At',
-                'Due Date',
-                'Consent Required',
-                'Chatbot Enabled',
-                '',
-                'Total Questions',
-                'Total Students Enrolled',
-                'Total Answers (Attempt 1)',
-                'Total Answers (Attempt 2)',
-                'Export Date'
-            ],
-            'Value': [
-                module.name,
-                module.description or '',
-                module.access_code or '',
-                module.created_at.strftime('%Y-%m-%d %H:%M:%S') if module.created_at else '',
-                module.due_date.strftime('%Y-%m-%d') if module.due_date else '',
-                'Yes' if module.consent_required else 'No',
-                'Yes' if module.chatbot_instructions else 'No',
-                '',
-                len(questions),
-                len(enrollments),
-                len(answers_a1),
-                len(answers_a2),
-                datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            ]
+    def _write_module_overview(self, book, module, questions, enrollments, answers):
+        fields = {
+            'Module Name': module.name,
+            'Total Questions': len(questions),
+            'Total Students Enrolled': len(enrollments),
+            'Total Answers': sum(map(len, answers.values())),
+            **{f'Total Answers (Attempt {n})': len(answers.get(n, [])) for n in sorted({1, 2, *answers})},
+            'Description': module.description or '',
+            'Access Code': module.access_code or '',
+            'Created At': module.created_at.strftime('%Y-%m-%d %H:%M:%S') if module.created_at else '',
+            'Due Date': module.due_date.strftime('%Y-%m-%d') if module.due_date else '',
+            'Consent Required': 'Yes' if module.consent_required else 'No',
+            'Chatbot Enabled': 'Yes' if module.chatbot_instructions else 'No',
+            'Export Date': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         }
+        self._write_sheet(book, 'Module Overview', [{'Field': k, 'Value': v} for k, v in fields.items()])
 
-        df = pd.DataFrame(overview_data)
-        df.to_excel(writer, sheet_name='Module Overview', index=False)
-        self._autofit_columns(writer, df, 'Module Overview')
+    def _write_sheet(self, book, name, rows):
+        if not rows:
+            return
+        sheet = book.add_worksheet(name)
+        overview = name == 'Module Overview'
+        columns = list(dict.fromkeys(key for row in rows for key in row))
+        sheet.freeze_panes(1, int(not overview))
+        sheet.set_landscape()
+        sheet.fit_to_pages(1, 0)
+        sheet.repeat_rows(0)
+        sheet.set_footer('&L' + name + '&R&P / &N')
+        if not overview:
+            sheet.autofilter(0, 0, len(rows), len(columns) - 1)
 
-    def _write_questions(self, writer, questions):
-        """Write questions sheet"""
-        df = pd.DataFrame(questions)
-        df.to_excel(writer, sheet_name='Questions', index=False)
-        self._autofit_columns(writer, df, 'Questions')
-
-    def _write_enrollments(self, writer, enrollments):
-        """Write enrollments sheet"""
-        df = pd.DataFrame(enrollments)
-        df.to_excel(writer, sheet_name='Student Enrollments', index=False)
-        self._autofit_columns(writer, df, 'Student Enrollments')
-
-    def _write_answers(self, writer, answers, sheet_name):
-        """Write answers sheet"""
-        df = pd.DataFrame(answers)
-        df.to_excel(writer, sheet_name=sheet_name, index=False)
-        self._autofit_columns(writer, df, sheet_name)
-
-    def _write_feedback(self, writer, feedback):
-        """Write feedback sheet"""
-        df = pd.DataFrame(feedback)
-        df.to_excel(writer, sheet_name='AI Feedback', index=False)
-        self._autofit_columns(writer, df, 'AI Feedback')
-
-    def _write_performance(self, writer, performance):
-        """Write performance summary sheet"""
-        df = pd.DataFrame(performance)
-        df.to_excel(writer, sheet_name='Performance Summary', index=False)
-        self._autofit_columns(writer, df, 'Performance Summary')
-
-    def _write_surveys(self, writer, surveys):
-        """Write surveys sheet"""
-        df = pd.DataFrame(surveys)
-        df.to_excel(writer, sheet_name='Survey Responses', index=False)
-        self._autofit_columns(writer, df, 'Survey Responses')
-
-    def _autofit_columns(self, writer, df, sheet_name):
-        """Auto-fit column widths based on content"""
-        worksheet = writer.sheets[sheet_name]
-
-        for idx, col in enumerate(df.columns):
-            # Get the maximum length of the column content
-            max_length = max(
-                df[col].astype(str).str.len().max(),  # Max length in column data
-                len(str(col))  # Length of column name
-            )
-
-            # Add a little extra space and cap at reasonable width
-            adjusted_width = min(max_length + 2, 100)
-
-            # Set column width
-            worksheet.set_column(idx, idx, adjusted_width)
+        base = {'valign': 'vcenter', 'text_wrap': True, 'align': 'left', 'indent': 1}
+        header = book.add_format({**base, 'bold': True, 'bottom': 1})
+        sheet.set_row(0, 34)
+        for i, col in enumerate(columns):
+            is_answer = col == 'Student Answer' or (col.startswith('Attempt ') and col.endswith(' Answer'))
+            width = min(54, max(16, len(col) + 6, max(len(str(r.get(col, ''))) + 4 for r in rows)))
+            if overview:
+                width = 34 if i == 0 else 68
+            elif is_answer or col in ('Question Text', 'Feedback'):
+                width = 48
+            sheet.set_column(i, i, width)
+            sheet.write_string(0, i, col, header)
+            style = {**base, 'bold': overview and i == 0}
+            if col == 'Completion %':
+                style['num_format'] = '0.00"%"'
+            fmt = book.add_format(style)
+            for j, row in enumerate(rows, 1):
+                value = row.get(col)
+                if isinstance(value, (list, dict)):
+                    value = _answer_text(value)
+                if isinstance(value, str):
+                    sheet.write_string(j, i, value, fmt)
+                else:
+                    sheet.write(j, i, value, fmt)
 
     def _get_consent_status(self, waiver_status):
         """Convert waiver status code to readable text"""
@@ -432,18 +422,14 @@ class ModuleExportService:
             for question in questions:
                 row = {
                     'Student ID': student_id,
-                    'Question Text': question.text[:200] + '...' if len(question.text) > 200 else question.text,
+                    'Question Text': question.text,
                     'Question Type': question.type,
                 }
 
-                # Add correct answer
-                if question.type == 'mcq':
-                    row['Correct Answer'] = question.correct_answer
-                elif question.correct_answer:
-                    correct_ans_text = question.correct_answer[:200] + '...' if len(str(question.correct_answer)) > 200 else question.correct_answer
-                    row['Correct Answer'] = correct_ans_text
-                else:
-                    row['Correct Answer'] = 'Not specified'
+                row['Correct Answer'] = (
+                    question.correct_option_id or (question.extended_config or {}).get('correct_option_ids')
+                    or question.correct_answer or 'Not specified'
+                )
 
                 # Add data for each attempt (up to 5)
                 key = (student_id, str(question.id))
@@ -453,29 +439,15 @@ class ModuleExportService:
                     attempt_answer = attempts_data.get(attempt_num)
 
                     if attempt_answer:
-                        # Add answer
-                        answer_text = str(attempt_answer.answer)
-                        if len(answer_text) > 200:
-                            answer_text = answer_text[:200] + '...'
-                        row[f'Attempt {attempt_num} Answer'] = answer_text
+                        row[f'Attempt {attempt_num} Answer'] = _answer_text(attempt_answer.answer) or 'No response'
 
                         # Add feedback if exists
                         fb = feedback_map.get(attempt_answer.id)
                         if fb:
-                            feedback_text = ''
-                            if fb.feedback_data:
-                                # Extract key feedback info
-                                if 'explanation' in fb.feedback_data:
-                                    feedback_text = fb.feedback_data['explanation']
-                                elif 'feedback' in fb.feedback_data:
-                                    feedback_text = fb.feedback_data['feedback']
-                                else:
-                                    feedback_text = str(fb.feedback_data)
-
-                                if len(feedback_text) > 300:
-                                    feedback_text = feedback_text[:300] + '...'
-
-                            row[f'Attempt {attempt_num} Feedback'] = feedback_text
+                            data = fb.feedback_data or {}
+                            row[f'Attempt {attempt_num} Feedback'] = (
+                                data.get('explanation') or data.get('feedback') or data
+                            )
                             row[f'Attempt {attempt_num} Score'] = fb.score if fb.score is not None else 'N/A'
                             row[f'Attempt {attempt_num} Correct'] = 'Yes' if fb.is_correct else 'No' if fb.is_correct is not None else 'N/A'
                         else:
@@ -493,26 +465,8 @@ class ModuleExportService:
         # Create Excel file
         output = BytesIO()
 
-        if export_data:
-            df = pd.DataFrame(export_data)
-
-            with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-                df.to_excel(writer, sheet_name='Feedback Report', index=False)
-
-                # Auto-fit columns
-                worksheet = writer.sheets['Feedback Report']
-                for idx, col in enumerate(df.columns):
-                    max_length = max(
-                        df[col].astype(str).str.len().max(),
-                        len(str(col))
-                    )
-                    adjusted_width = min(max_length + 2, 80)
-                    worksheet.set_column(idx, idx, adjusted_width)
-        else:
-            # Create empty file if no data
-            df = pd.DataFrame([{'Message': 'No student data found for this module'}])
-            with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-                df.to_excel(writer, sheet_name='Feedback Report', index=False)
+        with Workbook(output, EXCEL_OPTIONS) as book:
+            self._write_sheet(book, 'Feedback Report', export_data or [{'Message': 'No student data found for this module'}])
 
         output.seek(0)
         return output

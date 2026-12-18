@@ -3,6 +3,7 @@ Email service for sending verification emails.
 Supports both verification codes and magic links.
 """
 
+import httpx
 import logging
 import re
 import smtplib
@@ -10,6 +11,7 @@ import ssl
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from app.core.config import (
+    RESEND_API_KEY,
     EMAIL_HOST,
     EMAIL_PORT,
     EMAIL_USERNAME,
@@ -182,162 +184,158 @@ def create_verification_email_text(username: str, code: str, token: str) -> str:
     """
 
 
-def send_verification_email(to_email: str, username: str, code: str, token: str) -> bool:
-    """
-    Send verification email with both code and magic link.
+def _send_email(to_email: str, subject: str, text_content: str, html_content: str) -> bool:
+    """Submit once to the configured provider. A timeout may mean delivery is in progress."""
+    sender = EMAIL_FROM or EMAIL_USERNAME
+    if not sender:
+        logger.error("email_failed reason=missing_sender")
+        return False
+    from_address = f"{EMAIL_FROM_NAME} <{sender}>"
+    if RESEND_API_KEY:
+        try:
+            response = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {RESEND_API_KEY}"},
+                json={
+                    "from": from_address, "to": [to_email], "subject": subject,
+                    "text": text_content, "html": html_content,
+                },
+                timeout=10,
+            )
+            if response.is_success and response.json().get("id"):
+                logger.info("resend_email_accepted")
+                return True
+            logger.error("resend_email_failed status=%s", response.status_code)
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            logger.error("resend_email_failed error=%s", type(exc).__name__)
+        return False
 
-    Args:
-        to_email: Recipient email address
-        username: User's username
-        code: 6-digit verification code
-        token: Magic link token
-
-    Returns:
-        True if email sent successfully, False otherwise
-    """
+    if not EMAIL_USERNAME or not EMAIL_PASSWORD:
+        logger.error("smtp_email_failed reason=missing_credentials")
+        return False
+    stage = "message"
     try:
-        # Check if email credentials are configured
-        if not EMAIL_USERNAME or not EMAIL_PASSWORD:
-            print("Warning: Email credentials not configured. Email not sent.")
-            print(f"Verification code for {to_email}: {code}")
-            print(f"Verification token: {token}")
-            return False
-
-        # Create message
         msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Verify Your Email - AI Pilot'
-        msg['From'] = f'{EMAIL_FROM_NAME} <{EMAIL_FROM}>'
+        msg['Subject'] = subject
+        msg['From'] = from_address
         msg['To'] = to_email
-
-        # Create plain text and HTML versions
-        text_content = create_verification_email_text(username, code, token)
-        html_content = create_verification_email_html(username, code, token)
-
         # Attach both versions
         part1 = MIMEText(text_content, 'plain')
         part2 = MIMEText(html_content, 'html')
         msg.attach(part1)
         msg.attach(part2)
 
+        stage = "connect"
         # Send email - use SSL for port 465, TLS for port 587
         if EMAIL_PORT == 465:
-            with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT, context=ssl.create_default_context()) as server:
+            with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT, context=ssl.create_default_context(), timeout=10) as server:
                 server.ehlo()
+                stage = "authenticate"
                 server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
+                stage = "send"
                 server.send_message(msg)
         else:
-            with smtplib.SMTP(EMAIL_HOST, EMAIL_PORT) as server:
+            with smtplib.SMTP(EMAIL_HOST, EMAIL_PORT, timeout=10) as server:
                 server.ehlo()
+                stage = "starttls"
                 server.starttls(context=ssl.create_default_context())
                 server.ehlo()
+                stage = "authenticate"
                 server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
+                stage = "send"
                 server.send_message(msg)
 
-        print(f"✅ Verification email sent to {to_email}")
+        logger.info("smtp_email_accepted host=%s port=%s", EMAIL_HOST, EMAIL_PORT)
         return True
 
     except Exception as e:
-        print(f"❌ Failed to send email to {to_email}: {str(e)}")
-        print(f"Verification code (for testing): {code}")
-        print(f"Verification token (for testing): {token}")
+        # Log only protocol status, never credentials, message bodies or reset secrets.
+        smtp_code = getattr(e, "smtp_code", None)
+        response = getattr(e, "smtp_error", b"")
+        if isinstance(e, smtplib.SMTPRecipientsRefused) and e.recipients:
+            smtp_code, response = next(iter(e.recipients.values()))
+        if isinstance(response, bytes):
+            response = response.decode("utf-8", errors="replace")
+        enhanced = re.search(r"\b[245]\.\d{1,3}\.\d{1,3}\b", str(response))
+        logger.error(
+            "smtp_email_failed stage=%s error=%s smtp_code=%s enhanced_status=%s host=%s port=%s",
+            stage, type(e).__name__, smtp_code,
+            enhanced.group(0) if enhanced else None, EMAIL_HOST, EMAIL_PORT,
+        )
         return False
+
+
+def send_verification_email(to_email: str, username: str, code: str, token: str) -> bool:
+    return _send_email(
+        to_email, "Verify Your Email - AI Pilot",
+        create_verification_email_text(username, code, token),
+        create_verification_email_html(username, code, token),
+    )
 
 
 def send_welcome_email(to_email: str, username: str) -> bool:
-    """Send welcome email after successful verification."""
-    try:
-        if not EMAIL_USERNAME or not EMAIL_PASSWORD:
-            print("Warning: Email credentials not configured. Welcome email not sent.")
-            return False
-
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Welcome to AI Pilot!'
-        msg['From'] = f'{EMAIL_FROM_NAME} <{EMAIL_FROM}>'
-        msg['To'] = to_email
-
-        html_content = f"""
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <style>
-                body {{
-                    font-family: Arial, sans-serif;
-                    line-height: 1.6;
-                    color: #333;
-                    max-width: 600px;
-                    margin: 0 auto;
-                    padding: 20px;
-                }}
-                .container {{
-                    background-color: #f9f9f9;
-                    border-radius: 10px;
-                    padding: 30px;
-                }}
-                .header {{
-                    text-align: center;
-                    color: #4F46E5;
-                }}
-                .button {{
-                    display: inline-block;
-                    background-color: #4F46E5;
-                    color: white;
-                    padding: 12px 30px;
-                    text-decoration: none;
-                    border-radius: 5px;
-                    margin: 20px 0;
-                }}
-            </style>
-        </head>
-        <body>
-            <div class="container">
-                <div class="header">
-                    <h1>Welcome to AI Pilot!</h1>
-                </div>
-                <p>Hi {username},</p>
-                <p>Your email has been verified successfully! You can now access all features of AI Pilot.</p>
-                <p style="text-align: center;">
-                    <a href="{FRONTEND_URL}/dashboard" style="display: inline-block; background-color: #4F46E5; color: #ffffff !important; padding: 12px 30px; text-decoration: none; border-radius: 5px; margin: 20px 0; font-weight: bold;">Go to Dashboard</a>
-                </p>
-                <p>Happy learning!</p>
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <style>
+            body {{
+                font-family: Arial, sans-serif;
+                line-height: 1.6;
+                color: #333;
+                max-width: 600px;
+                margin: 0 auto;
+                padding: 20px;
+            }}
+            .container {{
+                background-color: #f9f9f9;
+                border-radius: 10px;
+                padding: 30px;
+            }}
+            .header {{
+                text-align: center;
+                color: #4F46E5;
+            }}
+            .button {{
+                display: inline-block;
+                background-color: #4F46E5;
+                color: white;
+                padding: 12px 30px;
+                text-decoration: none;
+                border-radius: 5px;
+                margin: 20px 0;
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <div class="header">
+                <h1>Welcome to AI Pilot!</h1>
             </div>
-        </body>
-        </html>
-        """
+            <p>Hi {username},</p>
+            <p>Your email has been verified successfully! You can now access all features of AI Pilot.</p>
+            <p style="text-align: center;">
+                <a href="{FRONTEND_URL}/dashboard" style="display: inline-block; background-color: #4F46E5; color: #ffffff !important; padding: 12px 30px; text-decoration: none; border-radius: 5px; margin: 20px 0; font-weight: bold;">Go to Dashboard</a>
+            </p>
+            <p>Happy learning!</p>
+        </div>
+    </body>
+    </html>
+    """
 
-        text_content = f"""
-        Hi {username},
+    text_content = f"""
+    Hi {username},
 
-        Welcome to AI Pilot!
+    Welcome to AI Pilot!
 
-        Your email has been verified successfully! You can now access all features.
+    Your email has been verified successfully! You can now access all features.
 
-        Visit your dashboard: {FRONTEND_URL}/dashboard
+    Visit your dashboard: {FRONTEND_URL}/dashboard
 
-        Happy learning, special good wishes from the dev!❤️❤️❤️
-        """
+    Happy learning, special good wishes from the dev!❤️❤️❤️
+    """
 
-        part1 = MIMEText(text_content, 'plain')
-        part2 = MIMEText(html_content, 'html')
-        msg.attach(part1)
-        msg.attach(part2)
-
-        # Send email - use SSL for port 465, TLS for port 587
-        if EMAIL_PORT == 465:
-            with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT) as server:
-                server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(EMAIL_HOST, EMAIL_PORT) as server:
-                server.starttls()
-                server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
-                server.send_message(msg)
-
-        print(f"✅ Welcome email sent to {to_email}")
-        return True
-
-    except Exception as e:
-        print(f"❌ Failed to send welcome email: {str(e)}")
-        return False
+    return _send_email(to_email, "Welcome to AI Pilot!", text_content, html_content)
 
 
 def create_reset_password_email_html(username: str, code: str, token: str) -> str:
@@ -480,77 +478,8 @@ def create_reset_password_email_text(username: str, code: str, token: str) -> st
 
 
 def send_reset_password_email(to_email: str, username: str, code: str, token: str) -> bool:
-    """
-    Send password reset email with both code and magic link.
-
-    Args:
-        to_email: Recipient email address
-        username: User's username
-        code: 6-digit reset code
-        token: Magic link token
-
-    Returns:
-        True if email sent successfully, False otherwise
-    """
-    stage = "configuration"
-    try:
-        # Check if email credentials are configured
-        if not EMAIL_USERNAME or not EMAIL_PASSWORD:
-            logger.error("password_reset_email_failed stage=configuration reason=missing_credentials")
-            return False
-
-        stage = "message"
-        # Create message
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = 'Reset Your Password - AI Pilot'
-        msg['From'] = f'{EMAIL_FROM_NAME} <{EMAIL_FROM}>'
-        msg['To'] = to_email
-
-        # Create plain text and HTML versions
-        text_content = create_reset_password_email_text(username, code, token)
-        html_content = create_reset_password_email_html(username, code, token)
-
-        # Attach both versions
-        part1 = MIMEText(text_content, 'plain')
-        part2 = MIMEText(html_content, 'html')
-        msg.attach(part1)
-        msg.attach(part2)
-
-        stage = "connect"
-        # Send email - use SSL for port 465, TLS for port 587
-        if EMAIL_PORT == 465:
-            with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT, context=ssl.create_default_context(), timeout=10) as server:
-                server.ehlo()
-                stage = "authenticate"
-                server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
-                stage = "send"
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(EMAIL_HOST, EMAIL_PORT, timeout=10) as server:
-                server.ehlo()
-                stage = "starttls"
-                server.starttls(context=ssl.create_default_context())
-                server.ehlo()
-                stage = "authenticate"
-                server.login(EMAIL_USERNAME, EMAIL_PASSWORD)
-                stage = "send"
-                server.send_message(msg)
-
-        logger.info("password_reset_email_accepted host=%s port=%s", EMAIL_HOST, EMAIL_PORT)
-        return True
-
-    except Exception as e:
-        # Log only protocol status, never credentials, message bodies or reset secrets.
-        smtp_code = getattr(e, "smtp_code", None)
-        response = getattr(e, "smtp_error", b"")
-        if isinstance(e, smtplib.SMTPRecipientsRefused) and e.recipients:
-            smtp_code, response = next(iter(e.recipients.values()))
-        if isinstance(response, bytes):
-            response = response.decode("utf-8", errors="replace")
-        enhanced = re.search(r"\b[245]\.\d{1,3}\.\d{1,3}\b", str(response))
-        logger.error(
-            "password_reset_email_failed stage=%s error=%s smtp_code=%s enhanced_status=%s host=%s port=%s",
-            stage, type(e).__name__, smtp_code,
-            enhanced.group(0) if enhanced else None, EMAIL_HOST, EMAIL_PORT,
-        )
-        return False
+    return _send_email(
+        to_email, "Reset Your Password - AI Pilot",
+        create_reset_password_email_text(username, code, token),
+        create_reset_password_email_html(username, code, token),
+    )

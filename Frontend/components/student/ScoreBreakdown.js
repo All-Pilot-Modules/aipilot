@@ -1,3 +1,4 @@
+import { releasedPoints } from "@/lib/feedbackState.mjs";
 import { Eye } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -9,7 +10,10 @@ const criterionName = (criterion) => criterion.replaceAll('_', ' ');
 // Hover (or keyboard focus) previews the per-criterion scores; clicking opens
 // the full breakdown with the reasoning, which also covers touch devices.
 export default function ScoreBreakdown({ feedback, questionNumber }) {
-  const score = feedback.correctness_score ?? feedback.score;
+  // The teacher grade panel owns the final points. The AI rubric describes
+  // a different evaluation and must not be shown alongside a teacher grade.
+  if (feedback.teacher_grade) return null;
+  const score = releasedPoints(feedback)?.percentage ?? feedback.correctness_score ?? feedback.score;
   if (score == null) return null;
   const criteria = Object.entries(feedback.criterion_scores || {});
   const hasPoints = feedback.points_earned != null && feedback.points_possible != null;

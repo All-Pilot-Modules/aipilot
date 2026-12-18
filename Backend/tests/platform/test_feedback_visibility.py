@@ -31,8 +31,7 @@ def test_feedback_for_other_student_not_returned(client, db_session, student_ans
     assert response.json() == []
 
 
-def test_teacher_feedback_includes_full_student_feedback(db_session, student_answer_mcq, test_module):
-    from app.api.routes.feedback import get_module_feedback_for_teacher
+def test_teacher_feedback_includes_full_student_feedback(client, auth_headers_teacher, db_session, student_answer_mcq, test_module):
     details = {
         "explanation": "Apply the product rule.",
         "strengths": ["Correct first derivative"],
@@ -43,13 +42,18 @@ def test_teacher_feedback_includes_full_student_feedback(db_session, student_ans
     db_session.add(AIFeedback(answer_id=student_answer_mcq.id, released=True,
         generation_status="completed", feedback_data=details))
     db_session.flush()
-    result = get_module_feedback_for_teacher(test_module.id, student_answer_mcq.student_id, db_session)
+    result = client.get(
+        f"/api/ai-feedback/teacher/module/{test_module.id}/released",
+        params={"student_id": student_answer_mcq.student_id}, headers=auth_headers_teacher,
+    )
+    assert result.status_code == 200
+    result = result.json()
     assert len(result) == 1
     for field, value in details.items():
         assert result[0][field] == value
 
 
-def test_between_attempts_setting_gates_all_student_feedback(client, db_session, student_answer_mcq, test_module, student_session):
+def test_between_attempts_setting_gates_all_student_feedback(client, auth_headers_teacher, db_session, student_answer_mcq, test_module, student_session):
     from app.models.test_submission import TestSubmission
 
     test_module.assignment_config = {"features": {"multiple_attempts": {
@@ -75,8 +79,11 @@ def test_between_attempts_setting_gates_all_student_feedback(client, db_session,
 
     assert_hidden()
     assert client.post(f"/api/chat/feedback/{feedback.id}/discuss", headers=student_session).status_code == 403
-    from app.api.routes.feedback import get_module_feedback_for_teacher
-    assert len(get_module_feedback_for_teacher(test_module.id, student_answer_mcq.student_id, db_session)) == 1
+    teacher_view = client.get(
+        f"/api/ai-feedback/teacher/module/{test_module.id}/released",
+        params={"student_id": student_answer_mcq.student_id}, headers=auth_headers_teacher,
+    )
+    assert teacher_view.status_code == 200 and len(teacher_view.json()) == 1
     db_session.add(TestSubmission(student_id=student_answer_mcq.student_id,
         module_id=test_module.id, attempt=1, questions_count=1))
     db_session.flush()

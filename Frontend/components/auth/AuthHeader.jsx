@@ -16,6 +16,7 @@ import { User, LogOut, Settings } from 'lucide-react';
 import Link from 'next/link';
 export default function AuthHeader() {
   const { user, logout, loading, isAuthenticated } = useAuth();
+  const dashboardHref = user?.role === 'student' ? '/student-dashboard' : '/mymodules';
 
   if (loading) {
     return (
@@ -27,16 +28,24 @@ export default function AuthHeader() {
   }
 
   return (
-    <header className="flex justify-between items-center px-3 sm:px-4 py-3 gap-2 sm:gap-4 h-16 bg-card/80 backdrop-blur-md border-b border-border ">
+    <header
+      data-auth-header={isAuthenticated ? 'signed-in' : 'guest'}
+      className="flex justify-between items-center px-3 sm:px-4 py-3 gap-2 sm:gap-4 h-16 bg-card/95 backdrop-blur-md border-b border-border data-[auth-header=signed-in]:sticky data-[auth-header=signed-in]:top-0 data-[auth-header=signed-in]:z-40"
+    >
       {/* Logo */}
       <Link href="/" className="flex items-center gap-2 font-bold text-lg sm:text-xl text-gray-900 dark:text-foreground">
-        <div className="w-8 h-8 bg-emerald-700 rounded-lg flex items-center justify-center flex-shrink-0">
-          <span className="text-white text-sm font-bold">AP</span>
+        <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center flex-shrink-0">
+          <span className="text-primary-foreground text-sm font-bold">AP</span>
         </div>
         <span className="hidden sm:inline">AI Pilot</span>
       </Link>
 
       <div className="flex items-center gap-2 sm:gap-4">
+        {isAuthenticated && (
+          <Button asChild size="sm">
+            <Link href={dashboardHref}>Dashboard</Link>
+          </Button>
+        )}
         {!isAuthenticated ? (
           <>
             <Button variant="ghost" asChild size="sm" className="text-xs sm:text-sm px-2 sm:px-4">
@@ -49,7 +58,7 @@ export default function AuthHeader() {
         ) : (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" className="relative h-8 w-8 rounded-full">
+            <Button aria-label="Account menu" variant="ghost" className="relative h-8 w-8 rounded-full">
               <Avatar className="h-8 w-8">
                 <AvatarImage src={user?.profile_image} alt={user?.username} />
                 <AvatarFallback>
@@ -72,9 +81,9 @@ export default function AuthHeader() {
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              <Link href="/mymodules" className="cursor-pointer">
+              <Link href={dashboardHref} className="cursor-pointer">
                 <User className="mr-2 h-4 w-4" />
-                <span>My Modules</span>
+                <span>{user?.role === 'student' ? 'My Dashboard' : 'My Modules'}</span>
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>

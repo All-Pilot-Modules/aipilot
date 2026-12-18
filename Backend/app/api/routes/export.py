@@ -23,14 +23,14 @@ def export_module_data(
     """
     Export all module data to Excel file with multiple sheets
 
-    **Sheets included:**
+    **Sheets in order:**
     1. Module Overview - Basic module information and statistics
-    2. Questions - All questions with answers and metadata
-    3. Student Enrollments - All enrolled students and consent status
-    4. Answers (Attempt 1) - All student answers for first attempt
-    5. Answers (Attempt 2) - All student answers for second attempt
-    6. AI Feedback - All AI-generated feedback with scores
-    7. Performance Summary - Student-level aggregated performance metrics
+    2. Full Report - Student answers, AI feedback and grades across attempts
+    3. Performance Summary - Student-level performance metrics
+    4. Answers - One worksheet per recorded attempt
+    5. Questions - All questions with answers and metadata
+    6. Student Enrollments - All enrolled students and consent status
+    7. AI Feedback - All AI-generated feedback with scores
     8. Survey Responses - All survey responses (if applicable)
 
     **Returns:**
@@ -179,7 +179,11 @@ def get_export_summary(
         # Get counts
         total_questions = db.query(Question).filter(Question.module_id == module_id).count()
         total_enrollments = db.query(StudentEnrollment).filter(StudentEnrollment.module_id == module_id).count()
-        total_answers = db.query(StudentAnswer).filter(StudentAnswer.module_id == module_id).count()
+        from sqlalchemy import func
+        attempts = db.query(StudentAnswer.attempt, func.count()).filter(
+            StudentAnswer.module_id == module_id
+        ).group_by(StudentAnswer.attempt).order_by(StudentAnswer.attempt).all()
+        total_answers = sum(count for _, count in attempts)
 
         # Count feedback (joined through answers)
         total_feedback = db.query(AIFeedback).join(
@@ -197,6 +201,15 @@ def get_export_summary(
         else:
             size_estimate = f"~{estimated_size_kb / 1024:.1f} MB"
 
+        sheets = ["Module Overview", "Full Report"]
+        if attempts:
+            sheets.append("Performance Summary")
+            sheets.extend(f"Answers - Attempt {n}" for n, _ in attempts)
+        for label, count in [("Questions", total_questions), ("Student Enrollments", total_enrollments),
+                             ("AI Feedback", total_feedback), ("Survey Responses", total_surveys)]:
+            if count:
+                sheets.append(label)
+
         return {
             "module_id": str(module_id),
             "module_name": module.name,
@@ -206,16 +219,7 @@ def get_export_summary(
             "total_feedback": total_feedback,
             "total_surveys": total_surveys,
             "export_size_estimate": size_estimate,
-            "sheets": [
-                "Module Overview",
-                "Questions",
-                "Student Enrollments",
-                "Answers - Attempt 1",
-                "Answers - Attempt 2",
-                "AI Feedback",
-                "Performance Summary",
-                "Survey Responses"
-            ]
+            "sheets": sheets,
         }
 
     except Exception as e:
